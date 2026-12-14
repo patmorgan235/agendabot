@@ -18,6 +18,8 @@ from agendabot.sync import Syncer
 
 log = logging.getLogger(__name__)
 
+RETRY_MINUTES = 10
+
 
 class AgendaBot(discord.Client):
     def __init__(self, config: Config, store: StateStore) -> None:
@@ -57,11 +59,14 @@ class AgendaBot(discord.Client):
         await self.wait_until_ready()
         assert self.syncer is not None
         while not self.is_closed():
+            ok = False
             try:
-                await self.syncer.run()
+                ok = not (await self.syncer.run()).errors
             except Exception:
                 log.exception("poll failed")
-            await asyncio.sleep(self.config.poll_minutes * 60)
+            # After a failure (dart.org down, Azure permissions still propagating), retry sooner.
+            minutes = self.config.poll_minutes if ok else min(self.config.poll_minutes, RETRY_MINUTES)
+            await asyncio.sleep(minutes * 60)
 
     async def on_ready(self) -> None:
         log.info("logged in as %s; posting to forum %s", self.user, self.config.forum_channel_id)
@@ -71,6 +76,7 @@ class AgendaBot(discord.Client):
             self._poll_task.cancel()
         if self._http:
             await self._http.close()
+        await self.store.close()
         await super().close()
 
 
@@ -80,11 +86,11 @@ def _agenda_commands(bot: AgendaBot) -> app_commands.Group:
     @group.command(name="latest", description="Link to the post for the next DART meeting day")
     async def latest(interaction: discord.Interaction) -> None:
         today = datetime.now(DART_TZ).date().isoformat()
-        days = bot.store.days_from(today)
+        days = await bot.store.days_from(today)
         if not days and bot.syncer:
             await interaction.response.defer(ephemeral=True, thinking=True)
             await bot.syncer.run()
-            days = bot.store.days_from(today)
+            days = await bot.store.days_from(today)
             send = interaction.followup.send
         else:
             send = interaction.response.send_message

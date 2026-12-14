@@ -91,7 +91,7 @@ class Syncer:
         return f"{RENDER_VERSION}:{self.config.mention_role_id or ''}:{day.fingerprint()}"
 
     async def _sync_day(self, day: MeetingDay) -> str:
-        state = self.store.get(day.key)
+        state = await self.store.get(day.key)
         fingerprint = self._fingerprint(day)
         if state and state.fingerprint == fingerprint:
             return "unchanged"
@@ -105,13 +105,13 @@ class Syncer:
             try:
                 await self._update(state, day, post.title, post.messages, hashes)
                 state.fingerprint = stored_fp
-                self.store.put(state)
+                await self.store.put(state)
                 return "updated"
             except PostGone:
                 log.warning("post for %s was deleted; creating a new one", day.key)
 
         thread_id, ids = await self.publisher.create_post(post.title, post.messages, self.config.mention_role_id)
-        self.store.put(
+        await self.store.put(
             DayState(
                 day_key=day.key,
                 thread_id=thread_id,

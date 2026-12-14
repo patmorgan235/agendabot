@@ -49,23 +49,24 @@ def test_require_discord_names_missing_settings():
 
 
 @pytest.mark.parametrize("make", [lambda p: MemoryStore(), lambda p: SqliteStore(str(p / "state.db"))])
-def test_store_roundtrip(tmp_path, make):
+async def test_store_roundtrip(tmp_path, make):
     store = make(tmp_path)
-    assert store.get("2026-12-08") is None
+    assert await store.get("2026-12-08") is None
     s = DayState("2026-12-08", 1, "T", [1, 2], ["a", "b"], ["k"], "fp")
-    store.put(s)
+    await store.put(s)
     s.message_ids.append(3)  # stored copy is independent
-    assert store.get("2026-12-08") == DayState("2026-12-08", 1, "T", [1, 2], ["a", "b"], ["k"], "fp")
-    store.put(DayState("2026-12-18", 9, "U"))
-    store.put(DayState("2026-11-10", 7, "Old"))
-    assert [d.day_key for d in store.days_from("2026-12-08")] == ["2026-12-08", "2026-12-18"]
-    store.delete("2026-12-08")
-    assert store.get("2026-12-08") is None
+    assert await store.get("2026-12-08") == DayState("2026-12-08", 1, "T", [1, 2], ["a", "b"], ["k"], "fp")
+    await store.put(DayState("2026-12-18", 9, "U"))
+    await store.put(DayState("2026-11-10", 7, "Old"))
+    assert [d.day_key for d in await store.days_from("2026-12-08")] == ["2026-12-08", "2026-12-18"]
+    await store.delete("2026-12-08")
+    assert await store.get("2026-12-08") is None
+    await store.close()
 
 
-def test_sqlite_persists(tmp_path):
+async def test_sqlite_persists(tmp_path):
     path = str(tmp_path / "state.db")
     a = SqliteStore(path)
-    a.put(DayState("2026-12-08", 1, "T"))
-    a.close()
-    assert SqliteStore(path).get("2026-12-08").thread_id == 1
+    await a.put(DayState("2026-12-08", 1, "T"))
+    await a.close()
+    assert (await SqliteStore(path).get("2026-12-08")).thread_id == 1

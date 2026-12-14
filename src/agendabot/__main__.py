@@ -20,7 +20,9 @@ from agendabot.sync import Syncer
 
 def make_store(config: Config) -> StateStore:
     if config.state_backend == "table":
-        raise ConfigError("STATE_BACKEND=table (Azure Table Storage) isn't built yet; use sqlite")
+        from agendabot.azure_tables import TableStore
+
+        return TableStore.from_config(config)
     return SqliteStore(config.sqlite_path)
 
 

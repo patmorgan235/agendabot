@@ -16,7 +16,7 @@ agenda items, linked to staff presentations when DART posts them.
 | Post content | Per meeting: summary (body, date, time, location, agenda PDF, packet) + numbered item list; items link to their staff presentation when one is posted |
 | Forum tag | Every post is tagged **`DART`** |
 | Mentions | Role to mention is **configurable** (optional; blank means no mention) |
-| Stack | Python 3.12, `discord.py` (its `aiohttp` also fetches dart.org), `pypdf`, `tzdata` |
+| Stack | Python 3.12, `discord.py` (its `aiohttp` also fetches dart.org), `pypdf`, `tzdata`; on Azure `azure-data-tables` + `azure-identity` |
 | Hosting | **Azure Container Apps** (min replicas = 1), state in **Azure Table Storage** |
 
 ## Data source (verified 2026-12-14)
@@ -69,7 +69,8 @@ optional admin-channel message) when the HTML no longer contains the data array.
 agendabot/
   src/agendabot/
     config.py        # ✅ settings from env vars
-    store.py         # ✅ posted-day state: SqliteStore (local), MemoryStore (tests/dry run); TableStore next
+    store.py         # ✅ posted-day state: SqliteStore (local), MemoryStore (tests/dry run)
+    azure_tables.py  # ✅ TableStore: Azure Table Storage via azure-data-tables, Entra ID sign-in
     publisher.py     # ✅ DiscordPublisher, DryRunPublisher
     sync.py          # ✅ one poll: create/update one post per day
     bot.py           # ✅ discord.py client, poll loop, /agenda latest, /agenda refresh
@@ -152,7 +153,8 @@ agendabot/
 | `INCLUDE_QUORUM_NOTICES` | Default `false` |
 | `POLL_MINUTES` | Default `120` |
 | `STATE_BACKEND` | `table` (Azure) or `sqlite` (local) |
-| `AZURE_STORAGE_CONNECTION_STRING` / managed identity | Table Storage access |
+| `AZURE_TABLES_ENDPOINT` | Table Storage endpoint when `STATE_BACKEND=table` |
+| `AZURE_CLIENT_ID` | Client ID of the user-assigned managed identity (set by the Bicep template) |
 | `DRY_RUN` | Print posts to stdout instead of sending them |
 
 ## Discord setup (you)
@@ -161,27 +163,34 @@ agendabot/
    *Privileged Gateway Intents* off; the bot doesn't need them. Turning off *Public Bot* is optional.
 3. **General Information** tab: copy the **Application ID**.
 4. Invite the bot (replace `APP_ID`):
-   `https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot%20applications.commands&permissions=309237713920`
-   That grants only: View Channels, Send Messages / Create Posts, Read Message History,
-   Create Public Threads, Send Messages in Threads.
+   `https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot%20applications.commands&permissions=274877975552`
+   That grants only: View Channels, Send Messages (Create Posts on forums), Read Message History,
+   Send Messages in Threads. No privileged intents. The bot edits, deletes and renames only its own
+   posts, which needs no extra permission. Keep the `DART` tag *not* moderator-only, or the bot will
+   need Manage Threads to apply it.
 5. In the forum channel, create a tag named **DART** by hand (the bot would need Manage Channels to create it).
 6. Turn on Developer Mode (User Settings → Advanced), right-click the forum channel → **Copy Channel ID**
    → `FORUM_CHANNEL_ID`. For pings, right-click the role in Server Settings → Roles → **Copy Role ID**
    → `MENTION_ROLE_ID`. The role must be mentionable, or the bot needs Mention Everyone.
 
 ## Azure deployment
-- Container Registry (or GHCR) → Container Apps environment → app with `minReplicas=1`, `maxReplicas=1`
-  (a single instance avoids duplicate posts), 0.25 vCPU / 0.5 GiB.
-- Storage account with a `postedmeetings` table; the app's managed identity gets *Storage Table Data Contributor*.
-- Key Vault holds `DISCORD_TOKEN`, referenced as a Container Apps secret.
-- Log Analytics for logs. Optional alert on "source parse failed" logs.
-- Bicep in `infra/`; a GitHub Actions workflow builds, pushes and runs `az containerapp update`.
+See [infra/README.md](infra/README.md) for the steps. What `infra/main.bicep` creates:
+- Container Apps environment and app with `minReplicas=1`, `maxReplicas=1` (a single instance
+  avoids duplicate posts), 0.25 vCPU / 0.5 GiB, no ingress.
+- Storage account with the `postedmeetingdays` table. Account keys are disabled; a user-assigned
+  managed identity gets *Storage Table Data Contributor* on that account only.
+- Log Analytics workspace (30 days) for container logs.
+- Image from **GHCR** (public, built by GitHub Actions on push to `main`), so no Azure Container Registry.
+- The Discord token is a **Container Apps secret**. Key Vault would add a resource and a role
+  assignment for a single secret; worth adding if more secrets appear.
+- `azure_tables.py` uses the async `azure-data-tables` client with `azure-identity`'s
+  `DefaultAzureCredential` (managed identity in Azure, `az login` locally).
 
 ## Milestones
 1. ✅ **Parser:** `source.py` + `agenda_pdf.py` + the presentation matcher, with tests against saved fixtures (board, committee and special-called agendas, plus the edge-case rows above).
 2. ✅ **Renderer:** day overview plus per-meeting messages, chunking, link encoding; `DRY_RUN` output reviewed by you.
 3. 🟡 **Bot:** (built and unit-tested; needs a live test on a private server) forum post creation, tagging, mention, SQLite state, `/agenda` commands; tested on a private test server.
-4. **Azure:** Table Storage backend, Dockerfile, Bicep, CI deploy.
+4. 🟡 **Azure:** (Table Storage backend, Dockerfile, Bicep and CI image build done; first deploy pending) Table Storage backend, Dockerfile, Bicep, CI deploy.
 5. **Go live:** point at the real forum channel; watch the first committee day (Jan 12, 2027) and the board day (Jan 26, 2027).
 
 ## Open items

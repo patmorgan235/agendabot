@@ -139,7 +139,7 @@ async def test_first_poll_creates_one_post_per_day(env):
     assert shown[0].startswith("<@&42>\n📅 **Tuesday, December 8, 2026** · 2 meetings")
     assert shown[1].startswith("## 2:30 PM · Audit Committee")
     assert any(m.startswith("## 6:15 PM · Board of Directors") for m in shown)
-    state = store.get("2026-12-08")
+    state = (await store.get("2026-12-08"))
     assert state.message_ids == sorted(thread["messages"])
     assert state.meeting_keys == ["2026-12-08:audit-committee-meeting", "2026-12-08:dart-board-of-directors-meeting"]
 
@@ -188,7 +188,7 @@ async def test_meeting_added_to_day(env):
     assert discord.threads[tid]["title"] == "DART Meetings – Tue, Dec 8, 2026"
     assert len(discord.threads) == 1  # same post, not a new one
 
-    state = store.get("2026-12-08")
+    state = (await store.get("2026-12-08"))
     tracked = [discord.threads[tid]["messages"][i] for i in state.message_ids]
     assert tracked[1].startswith("## 2:30 PM · Audit Committee")
     assert tracked[2].startswith("## 6:15 PM · Board of Directors")
@@ -207,7 +207,7 @@ async def test_meeting_removed_from_day(env):
     await syncer.run()
     shown = discord.shown(tid)
     assert not any("Board of Directors" in m for m in shown[1:])
-    assert store.get("2026-12-08").message_ids == sorted(discord.threads[tid]["messages"])
+    assert (await store.get("2026-12-08")).message_ids == sorted(discord.threads[tid]["messages"])
     assert discord.threads[tid]["title"] == "Audit Committee Meeting – Tue, Dec 8, 2026"
 
 
@@ -224,7 +224,7 @@ async def test_deleted_post_is_recreated(env):
     assert result.created == ["2026-12-08"]
     new = _only_thread(discord)
     assert new != old
-    assert store.get("2026-12-08").thread_id == new
+    assert (await store.get("2026-12-08")).thread_id == new
 
 
 async def test_deleted_message_is_resent(env):
@@ -233,12 +233,12 @@ async def test_deleted_message_is_resent(env):
     syncer = make()
     await syncer.run()
     tid = _only_thread(discord)
-    audit_msg = store.get("2026-12-08").message_ids[1]
+    audit_msg = (await store.get("2026-12-08")).message_ids[1]
     del discord.threads[tid]["messages"][audit_msg]
 
     source.use(AUDIT)
     await syncer.run()
-    state = store.get("2026-12-08")
+    state = (await store.get("2026-12-08"))
     assert state.message_ids[1] != audit_msg
     assert discord.threads[tid]["messages"][state.message_ids[1]].startswith("## 2:30 PM · Audit Committee")
 
@@ -251,13 +251,13 @@ async def test_pdf_failure_retries_next_poll(env):
     await syncer.run()
     tid = _only_thread(discord)
     assert "Couldn't read the agenda items" in discord.shown(tid)[1]
-    assert store.get("2026-12-08").fingerprint == RETRY
+    assert (await store.get("2026-12-08")).fingerprint == RETRY
 
     source.fail_pdfs = False
     result = await syncer.run()
     assert result.updated == ["2026-12-08"]
     assert "1\\. Approval of Minutes" in discord.shown(tid)[1]
-    assert store.get("2026-12-08").fingerprint != RETRY
+    assert (await store.get("2026-12-08")).fingerprint != RETRY
 
 
 async def test_page_failure_publishes_nothing(env):

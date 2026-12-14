@@ -25,8 +25,8 @@ class Config:
     poll_minutes: int = 120
     state_backend: str = "sqlite"  # "sqlite" or "table" (Azure Table Storage)
     sqlite_path: str = "agendabot.db"
-    azure_tables_connection_string: str | None = None
-    azure_tables_endpoint: str | None = None  # with managed identity, instead of a connection string
+    azure_tables_endpoint: str | None = None  # https://<account>.table.core.windows.net
+    azure_client_id: str | None = None  # user-assigned managed identity to sign in with
     azure_table_name: str = "postedmeetingdays"
     dry_run: bool = False
     log_level: str = "INFO"
@@ -49,8 +49,8 @@ class Config:
             poll_minutes=poll,
             state_backend=backend,
             sqlite_path=env.get("SQLITE_PATH", "agendabot.db"),
-            azure_tables_connection_string=env.get("AZURE_TABLES_CONNECTION_STRING") or None,
             azure_tables_endpoint=env.get("AZURE_TABLES_ENDPOINT") or None,
+            azure_client_id=env.get("AZURE_CLIENT_ID") or None,
             azure_table_name=env.get("AZURE_TABLE_NAME", "postedmeetingdays"),
             dry_run=_bool(env, "DRY_RUN"),
             log_level=env.get("LOG_LEVEL", "INFO").upper(),

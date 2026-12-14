@@ -4,7 +4,7 @@ A Discord bot that creates one forum post per meeting day for upcoming Dallas Ar
 committee meetings. Each post covers every meeting that day; agenda items link to their staff presentations once
 DART posts them.
 
-Status: the bot is built and tested offline; next are a live Discord test and the Azure deployment. See [PLAN.md](PLAN.md).
+Status: the bot is built and tested offline. Next: a live Discord test, then the first Azure deploy ([infra/README.md](infra/README.md)). See [PLAN.md](PLAN.md).
 
 ## Development
 
