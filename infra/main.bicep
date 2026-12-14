@@ -23,17 +23,8 @@ param image string
 @description('Discord bot token. Required on the first deploy; afterwards, leave empty to keep the token already in Key Vault.')
 param discordToken string = ''
 
-@description('ID of the Discord forum channel to post in.')
-param forumChannelId string
-
-@description('Role to ping when a new meeting day is posted. Empty for no ping.')
-param mentionRoleId string = ''
-
-@description('Name of the forum tag applied to posts.')
-param forumTagName string = 'DART'
-
-@description('Also post "Notice of Possible Quorum" entries.')
-param includeQuorumNotices bool = false
+// Each server's forum channel, ping role, tag and quorum-notice choice are set in Discord with
+// /agenda setup and kept in Table Storage, so they aren't deployment parameters.
 
 @minValue(15)
 @description('Minutes between checks of dart.org.')
@@ -178,10 +169,6 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
           }
           env: [
             { name: 'DISCORD_TOKEN', secretRef: 'discord-token' }
-            { name: 'FORUM_CHANNEL_ID', value: forumChannelId }
-            { name: 'MENTION_ROLE_ID', value: mentionRoleId }
-            { name: 'FORUM_TAG_NAME', value: forumTagName }
-            { name: 'INCLUDE_QUORUM_NOTICES', value: string(includeQuorumNotices) }
             { name: 'POLL_MINUTES', value: string(pollMinutes) }
             { name: 'STATE_BACKEND', value: 'table' }
             { name: 'AZURE_TABLES_ENDPOINT', value: storage.properties.primaryEndpoints.table }

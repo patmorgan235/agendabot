@@ -1,4 +1,4 @@
-"""One poll: read dart.org, then create or update one forum post per upcoming meeting day."""
+"""One poll: read dart.org, then create or update one forum post per upcoming meeting day, per server."""
 
 from __future__ import annotations
 
@@ -11,9 +11,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from agendabot.agenda_pdf import parse_agenda_pdf
-from agendabot.config import Config
 from agendabot.models import MeetingDay, ParsedAgenda
-from agendabot.publisher import MessageGone, PostGone, Publisher
+from agendabot.publisher import ForumUnavailable, MessageGone, PostGone, Publisher, Target
 from agendabot.render import added_notice, render_day
 from agendabot.source import DART_TZ, group_by_day, parse_meetings, select_upcoming
 from agendabot.store import DayState, StateStore
@@ -44,14 +43,12 @@ class SyncResult:
 class Syncer:
     def __init__(
         self,
-        config: Config,
         store: StateStore,
         publisher: Publisher,
         fetch_page: Callable[[], Awaitable[str]],
         fetch_pdf: Callable[[str], Awaitable[bytes]],
         today: Callable[[], date] = lambda: datetime.now(DART_TZ).date(),
     ) -> None:
-        self.config = config
         self.store = store
         self.publisher = publisher
         self._fetch_page = fetch_page
@@ -60,13 +57,26 @@ class Syncer:
         self._lock = asyncio.Lock()
         self._pdf_cache: OrderedDict[str, ParsedAgenda] = OrderedDict()
 
-    async def run(self) -> SyncResult:
-        """Run one poll. Concurrent calls (poll loop + /agenda refresh) wait their turn."""
-        async with self._lock:
-            return await self._run()
+    async def run(self, guild_id: int | None = None) -> SyncResult:
+        """Run one poll for every configured server, or just one.
 
-    async def _run(self) -> SyncResult:
+        dart.org is read once per poll; each agenda PDF once per version. Concurrent calls
+        (poll loop, /agenda refresh, /agenda setup) wait their turn.
+        """
+        async with self._lock:
+            return await self._run(guild_id)
+
+    async def _run(self, guild_id: int | None) -> SyncResult:
         result = SyncResult()
+        if guild_id is None:
+            guilds = await self.store.all_settings()
+        else:
+            one = await self.store.get_settings(guild_id)
+            guilds = [one] if one else []
+        if not guilds:
+            log.info("no servers are set up; nothing to do")
+            return result
+
         try:
             html = await self._fetch_page()
             meetings = parse_meetings(html)
@@ -75,29 +85,43 @@ class Syncer:
             result.errors.append(f"meetings page: {e}")
             return result
 
-        upcoming = select_upcoming(meetings, self._today(), self.config.include_quorum_notices)
-        for day in group_by_day(upcoming):
-            try:
-                outcome = await self._sync_day(day)
-            except Exception as e:
-                log.exception("failed to sync %s", day.key)
-                result.errors.append(f"{day.key}: {e}")
-                continue
-            getattr(result, outcome).append(day.key)
+        upcoming = select_upcoming(meetings, self._today(), include_quorum_notices=True)
+        for settings in guilds:
+            target = Target(
+                guild_id=settings.guild_id,
+                forum_channel_id=settings.forum_channel_id,
+                tag_name=settings.tag_name,
+                ping_role_id=settings.mention_role_id,
+            )
+            wanted = [m for m in upcoming if settings.include_quorum_notices or not m.is_quorum_notice]
+            for day in group_by_day(wanted):
+                label = f"{settings.guild_id}/{day.key}"
+                try:
+                    outcome = await self._sync_day(target, day)
+                except ForumUnavailable as e:
+                    log.error("server %s: %s", settings.guild_id, e)
+                    result.errors.append(f"{label}: {e}")
+                    break  # the rest of this server's days would fail the same way
+                except Exception as e:
+                    log.exception("failed to sync %s", label)
+                    result.errors.append(f"{label}: {e}")
+                    continue
+                getattr(result, outcome).append(label)
         log.info("sync done: %s", result.summary())
         return result
 
-    def _fingerprint(self, day: MeetingDay) -> str:
-        return f"{RENDER_VERSION}:{self.config.mention_role_id or ''}:{day.fingerprint()}"
+    @staticmethod
+    def _fingerprint(target: Target, day: MeetingDay) -> str:
+        return f"{RENDER_VERSION}:{target.ping_role_id or ''}:{day.fingerprint()}"
 
-    async def _sync_day(self, day: MeetingDay) -> str:
-        state = await self.store.get(day.key)
-        fingerprint = self._fingerprint(day)
+    async def _sync_day(self, target: Target, day: MeetingDay) -> str:
+        state = await self.store.get_day(target.guild_id, day.key)
+        fingerprint = self._fingerprint(target, day)
         if state and state.fingerprint == fingerprint:
             return "unchanged"
 
         agendas, complete = await self._load_agendas(day)
-        post = render_day(day, agendas, self.config.mention_role_id)
+        post = render_day(day, agendas, target.ping_role_id)
         hashes = [_hash(m) for m in post.messages]
         stored_fp = fingerprint if complete else RETRY
 
@@ -105,13 +129,14 @@ class Syncer:
             try:
                 await self._update(state, day, post.title, post.messages, hashes)
                 state.fingerprint = stored_fp
-                await self.store.put(state)
+                await self.store.put_day(target.guild_id, state)
                 return "updated"
             except PostGone:
-                log.warning("post for %s was deleted; creating a new one", day.key)
+                log.warning("post for %s in server %s was deleted; creating a new one", day.key, target.guild_id)
 
-        thread_id, ids = await self.publisher.create_post(post.title, post.messages, self.config.mention_role_id)
-        await self.store.put(
+        thread_id, ids = await self.publisher.create_post(target, post.title, post.messages)
+        await self.store.put_day(
+            target.guild_id,
             DayState(
                 day_key=day.key,
                 thread_id=thread_id,
@@ -120,9 +145,9 @@ class Syncer:
                 message_hashes=hashes,
                 meeting_keys=[m.key for m in day.meetings],
                 fingerprint=stored_fp,
-            )
+            ),
         )
-        log.info("created post for %s: %s", day.key, post.title)
+        log.info("created post for %s in server %s: %s", day.key, target.guild_id, post.title)
         return "created"
 
     async def _update(self, state: DayState, day: MeetingDay, title: str, messages: list[str], hashes: list[str]) -> None:

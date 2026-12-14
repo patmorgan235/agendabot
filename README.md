@@ -21,12 +21,19 @@ uv run agendabot --dry-run             # one full poll, printing what would be p
 ## Running the bot
 
 1. Set up the Discord application and invite it: see "Discord setup" in [PLAN.md](PLAN.md).
-2. `cp .env.example .env` and fill in `DISCORD_TOKEN`, `FORUM_CHANNEL_ID` and, optionally, `MENTION_ROLE_ID`.
+2. `cp .env.example .env` and fill in `DISCORD_TOKEN`.
 3. `uv run --env-file .env agendabot`
+4. In each server, an admin runs `/agenda setup channel:#forum`, optionally adding `role:@role` to ping,
+   `quorum_notices:True`, or `tag:<name>`.
 
 The bot checks dart.org every `POLL_MINUTES` (default 120) and keeps one forum post per meeting day up
-to date. `/agenda latest` links to the next meeting day's post; `/agenda refresh` (Manage Server only)
-checks dart.org immediately. Posted state lives in `agendabot.db`.
+to date in every server that's set up.
+- `/agenda latest`: links to the next meeting day's post.
+- `/agenda settings`: shows the server's settings.
+- `/agenda refresh` (Manage Server only): checks dart.org immediately.
+- `/agenda disable` (Manage Server only): stops posting in that server.
+
+Settings and posted state live in `agendabot.db`.
 
 ## Data source
 

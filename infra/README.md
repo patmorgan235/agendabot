@@ -36,29 +36,32 @@ no Azure credentials are stored in GitHub. Until the setup below is done, the jo
    `main.bicep` needs. It also creates the `production` environment and sets the `AZURE_*` repository
    variables. Safe to re-run.
 
-2. **Add the Discord settings to GitHub:**
+2. **Add the bot token to GitHub:**
    ```sh
    gh secret set DISCORD_TOKEN --env production      # prompts; input is hidden
-   gh variable set FORUM_CHANNEL_ID --body <forum channel id>
-   gh variable set MENTION_ROLE_ID --body <role id>  # optional
    ```
-   Optional variables: `INCLUDE_QUORUM_NOTICES` (`true`/`false`), `POLL_MINUTES`.
+   Optional repository variable: `POLL_MINUTES`. Until the token is set, the deploy job stops early
+   with a warning.
 
 3. **Deploy:** push to `main`, or Actions → CI → **Run workflow**. The job waits for the new revision
    to be running and fails with the container's recent logs if it isn't.
 
+4. **Set up each server:** an admin runs `/agenda setup channel:#forum` in Discord. The forum
+   channel, ping role, tag and quorum notices are per server and stored in Table Storage, not in
+   the deployment.
+
 Optional: in GitHub → Settings → Environments → `production`, add yourself as a required reviewer
 to approve each deploy before it runs.
 
-To change a setting or the token, update the variable or secret, then run the workflow again.
+To change `POLL_MINUTES` or the token, update the variable or secret, then run the workflow again.
 The deploy writes the token into Key Vault each time.
 
 The image must be public, since Azure pulls it without credentials. Packages published from this
 public repo have been public so far; if a pull fails, open GitHub → your profile → Packages →
 `agendabot` → Package settings → Change visibility → Public.
 
-> Azure starts with an empty state table, so it doesn't know about posts made by a local test run.
-> Point the local test at a different forum channel, or delete the test posts before going live.
+> Azure starts with an empty state table, so it doesn't know about posts or setup from a local
+> test run. Run `/agenda setup` again once the Azure bot is up, and delete any test posts.
 
 ## Deploying by hand
 
@@ -73,8 +76,6 @@ public repo have been public so far; if a pull fails, open GitHub → your profi
    az group create -n agendabot-rg -l southcentralus
 
    export AGENDABOT_IMAGE=ghcr.io/patmorgan235/agendabot:$(git rev-parse HEAD)
-   export FORUM_CHANNEL_ID=<forum channel id>
-   export MENTION_ROLE_ID=<role id, or leave unset for no ping>
    read -rs DISCORD_TOKEN && export DISCORD_TOKEN
 
    az deployment group create -g agendabot-rg --parameters infra/main.bicepparam

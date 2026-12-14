@@ -45,7 +45,10 @@ if ! az identity federated-credential show -g "$RG" --identity-name "$IDENTITY" 
 fi
 
 assign() { # role, [condition]
-  if [ -z "$(az role assignment list --assignee "$PRINCIPAL_ID" --role "$1" --scope "$RG_ID" --query '[0].id' -o tsv)" ]; then
+  # Filter by principal ID locally: --assignee would look the identity up in Entra ID, which
+  # fails for a few minutes after the identity is created.
+  if [ -z "$(az role assignment list --scope "$RG_ID" \
+      --query "[?principalId=='$PRINCIPAL_ID' && roleDefinitionName=='$1'].id | [0]" -o tsv)" ]; then
     local extra=()
     [ -n "${2:-}" ] && extra=(--condition "$2" --condition-version 2.0)
     # A new identity can take a moment to be visible to role assignments; retry briefly.
@@ -74,11 +77,10 @@ gh variable set AZURE_RESOURCE_GROUP --body "$RG"
 
 cat <<EOF
 
-Azure side is ready. Still needed in GitHub (values from the Discord setup in PLAN.md):
+Azure side is ready. Still needed in GitHub (the bot token from the Discord setup in PLAN.md):
 
   gh secret set DISCORD_TOKEN --env ${ENVIRONMENT}      # prompts for the token; input is hidden
-  gh variable set FORUM_CHANNEL_ID --body <forum channel id>
-  gh variable set MENTION_ROLE_ID --body <role id>      # optional
 
 Then deploy: push to main, or run the CI workflow from the Actions tab.
+Once the bot is running, an admin in each server picks the forum channel with /agenda setup.
 EOF

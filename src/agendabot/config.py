@@ -17,11 +17,10 @@ _FALSE = {"0", "false", "no", "off", ""}
 
 @dataclass(frozen=True)
 class Config:
+    """Deployment settings. Per-server choices (forum channel, role, tag, quorum notices) are made
+    with /agenda setup and kept in the state store."""
+
     discord_token: str | None = None
-    forum_channel_id: int | None = None
-    forum_tag_name: str = "DART"
-    mention_role_id: int | None = None
-    include_quorum_notices: bool = False
     poll_minutes: int = 120
     state_backend: str = "sqlite"  # "sqlite" or "table" (Azure Table Storage)
     sqlite_path: str = "agendabot.db"
@@ -42,10 +41,6 @@ class Config:
             raise ConfigError("STATE_BACKEND must be 'sqlite' or 'table'")
         return cls(
             discord_token=env.get("DISCORD_TOKEN") or None,
-            forum_channel_id=_int(env, "FORUM_CHANNEL_ID"),
-            forum_tag_name=env.get("FORUM_TAG_NAME", "DART").strip() or "DART",
-            mention_role_id=_int(env, "MENTION_ROLE_ID"),
-            include_quorum_notices=_bool(env, "INCLUDE_QUORUM_NOTICES"),
             poll_minutes=poll,
             state_backend=backend,
             sqlite_path=env.get("SQLITE_PATH", "agendabot.db"),
@@ -57,9 +52,8 @@ class Config:
         )
 
     def require_discord(self) -> None:
-        missing = [n for n, v in (("DISCORD_TOKEN", self.discord_token), ("FORUM_CHANNEL_ID", self.forum_channel_id)) if not v]
-        if missing:
-            raise ConfigError(f"missing required setting(s): {', '.join(missing)}")
+        if not self.discord_token:
+            raise ConfigError("missing required setting: DISCORD_TOKEN")
 
 
 def _int(env: Mapping[str, str], name: str) -> int | None:

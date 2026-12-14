@@ -9,13 +9,14 @@ agenda items, linked to staff presentations when DART posts them.
 | Topic | Decision |
 |---|---|
 | Meetings | Board of Directors plus **all** committees (Audit, Committee-of-the-Whole, Safety & Security, and so on) |
-| Quorum notices | "Notice of Possible Quorum" entries: **configurable**, off by default |
+| Servers | **Any number of Discord servers.** Each server's admin picks its forum channel with `/agenda setup`; the bot is invite-only (*Public Bot* off) |
+| Quorum notices | "Notice of Possible Quorum" entries: **configurable per server**, off by default |
 | Triggers | Scheduled polling **and** a `/agenda` slash command |
 | Scope | **Upcoming meetings only**, no backfill |
 | Post grouping | **One forum post per meeting day**; all of that day's meetings go in the same post |
 | Post content | Per meeting: summary (body, date, time, location, agenda PDF, packet) + numbered item list; items link to their staff presentation when one is posted |
-| Forum tag | Every post is tagged **`DART`** |
-| Mentions | Role to mention is **configurable** (optional; blank means no mention) |
+| Forum tag | Every post is tagged **`DART`** (the tag name is configurable per server) |
+| Mentions | Role to mention is **configurable per server** (optional; none means no mention) |
 | Stack | Python 3.12, `discord.py` (its `aiohttp` also fetches dart.org), `pypdf`, `tzdata`; on Azure `azure-data-tables` + `azure-identity` |
 | Hosting | **Azure Container Apps** (min replicas = 1), state in **Azure Table Storage** |
 
@@ -68,12 +69,13 @@ optional admin-channel message) when the HTML no longer contains the data array.
 ```
 agendabot/
   src/agendabot/
-    config.py        # ✅ settings from env vars
-    store.py         # ✅ posted-day state: SqliteStore (local), MemoryStore (tests/dry run)
+    config.py        # ✅ deployment settings from env vars (token, poll interval, state backend)
+    store.py         # ✅ per-server settings + posted days: SqliteStore (local), MemoryStore (tests/dry run)
     azure_tables.py  # ✅ TableStore: Azure Table Storage via azure-data-tables, Entra ID sign-in
     publisher.py     # ✅ DiscordPublisher, DryRunPublisher
-    sync.py          # ✅ one poll: create/update one post per day
-    bot.py           # ✅ discord.py client, poll loop, /agenda latest, /agenda refresh
+    sync.py          # ✅ one poll: read dart.org once, create/update one post per day in each server
+    checks.py        # ✅ permission/tag/role checks run by /agenda setup
+    bot.py           # ✅ discord.py client, poll loop, /agenda commands
     __main__.py      # ✅ `agendabot` and `agendabot --dry-run`
     source.py        # ✅ fetch page HTML, extract JSON, group rows into Meeting objects
     agenda_pdf.py    # ✅ parse item list, section headers, location from the agenda PDF
@@ -93,12 +95,17 @@ agendabot/
 - Day fingerprint: a hash over each meeting's key and fingerprint (title, time, agenda URL with
   `sfvrsn`, packet URL, presentation URLs). It changes when a meeting is added to or removed from the
   day, or any meeting's documents change.
-- State row: date → `thread_id`, ordered `message_ids`, `meeting_keys`, `fingerprint`, `posted_at`.
+- State is kept per server. Table Storage layout: PartitionKey = server (guild) ID; RowKey
+  `settings` holds the `/agenda setup` choices, and RowKey `day:2026-12-08` holds that day's
+  `thread_id`, ordered `message_ids`, per-message hashes, `meeting_keys` and `fingerprint`.
 
 ### Poll loop (every `POLL_MINUTES`, default 120)
-1. Fetch the page and parse meetings. Keep those with `meetingDate >= today` (America/Chicago).
-2. Drop quorum notices unless `INCLUDE_QUORUM_NOTICES=true` (match on title "Possible Quorum").
-3. Group the remaining meetings by date.
+1. Fetch the page and parse meetings **once** for all servers. Keep those with `meetingDate >= today`
+   (America/Chicago). Each agenda PDF is downloaded once and cached, however many servers use it.
+2. For each configured server: drop quorum notices unless that server turned them on (match on
+   title "Possible Quorum").
+3. Group the remaining meetings by date. Steps 4–6 run per server, with that server's forum, tag
+   and role. A server whose forum is gone or unusable is logged and skipped; the others carry on.
 4. New day → parse each meeting's agenda PDF, create the forum post with the `DART` tag, mention
    the role if configured, save state.
 5. Known day whose fingerprint changed → re-render the whole day and update the post in place:
@@ -139,18 +146,29 @@ agendabot/
 - If PDF parsing fails for a meeting: its summary plus the presentation links from the page table, with a note to see the PDF.
 
 ### Slash commands
-- `/agenda latest`: links to (or creates) the post for the next upcoming meeting day.
-- `/agenda refresh` (manage-server permission only): forces a poll now.
+Global commands, usable in any server the bot is in. Admin-only commands check for **Manage Server**
+when they run (Discord's command permissions can't target subcommands).
+- `/agenda setup channel:<forum> [role:<role>] [quorum_notices:<bool>] [tag:<name>] [remove_role:<bool>]`
+  (admin): checks the bot's permissions in that forum, whether the tag exists or can be created,
+  and whether the role can be pinged. Problems block saving; warnings don't. Options left out keep
+  their current value. On save it posts the upcoming meeting days right away. Choosing a different
+  forum reposts the upcoming days there; the old posts stay but are no longer updated.
+- `/agenda settings`: shows this server's settings.
+- `/agenda disable` (admin): stops posting here and deletes the server's settings.
+- `/agenda latest`: links to the post for the next upcoming meeting day.
+- `/agenda refresh` (admin): checks dart.org now for this server.
+- When the bot is removed from a server (noticed live, or at the next start-up), that server's
+  settings and state are deleted.
 
 ## Configuration (env vars)
 
 | Var | Purpose |
 |---|---|
+Only deployment settings are env vars; per-server choices are made with `/agenda setup`.
+
+| Var | Purpose |
+|---|---|
 | `DISCORD_TOKEN` | Bot token (Key Vault secret) |
-| `FORUM_CHANNEL_ID` | Target forum channel |
-| `FORUM_TAG_NAME` | Default `DART`; created on the forum if missing |
-| `MENTION_ROLE_ID` | Optional role to ping when a new day's post is created |
-| `INCLUDE_QUORUM_NOTICES` | Default `false` |
 | `POLL_MINUTES` | Default `120` |
 | `STATE_BACKEND` | `table` (Azure) or `sqlite` (local) |
 | `AZURE_TABLES_ENDPOINT` | Table Storage endpoint when `STATE_BACKEND=table` |
@@ -160,7 +178,8 @@ agendabot/
 ## Discord setup (you)
 1. At https://discord.com/developers/applications, click **New Application** (name it, for example, "DART Agendas").
 2. **Bot** tab: click **Reset Token** and copy the token into `.env` as `DISCORD_TOKEN`. Leave all
-   *Privileged Gateway Intents* off; the bot doesn't need them. Turning off *Public Bot* is optional.
+   *Privileged Gateway Intents* off; the bot doesn't need them. Turn **Public Bot** off, so only you
+   can add it to servers. (The invite link below still works for you while it's off.)
 3. **General Information** tab: copy the **Application ID**.
 4. Invite the bot (replace `APP_ID`):
    `https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot%20applications.commands&permissions=274877975552`
@@ -168,10 +187,13 @@ agendabot/
    Send Messages in Threads. No privileged intents. The bot edits, deletes and renames only its own
    posts, which needs no extra permission. Keep the `DART` tag *not* moderator-only, or the bot will
    need Manage Threads to apply it.
-5. In the forum channel, create a tag named **DART** by hand (the bot would need Manage Channels to create it).
-6. Turn on Developer Mode (User Settings → Advanced), right-click the forum channel → **Copy Channel ID**
-   → `FORUM_CHANNEL_ID`. For pings, right-click the role in Server Settings → Roles → **Copy Role ID**
-   → `MENTION_ROLE_ID`. The role must be mentionable, or the bot needs Mention Everyone.
+   Repeat this step for each server.
+5. In each server's forum channel, create a tag named **DART** by hand (the bot would need Manage
+   Channels to create it).
+6. Once the bot is running, a server admin runs `/agenda setup channel:#your-forum`, optionally with
+   `role:@Transit` to ping. The role must be mentionable, or the bot needs Mention Everyone; setup
+   says so if not. The first time the commands are registered, Discord can take up to an hour to
+   show them.
 
 ## Azure deployment
 See [infra/README.md](infra/README.md) for the steps. What `infra/main.bicep` creates:
@@ -193,9 +215,9 @@ See [infra/README.md](infra/README.md) for the steps. What `infra/main.bicep` cr
 ## Milestones
 1. ✅ **Parser:** `source.py` + `agenda_pdf.py` + the presentation matcher, with tests against saved fixtures (board, committee and special-called agendas, plus the edge-case rows above).
 2. ✅ **Renderer:** day overview plus per-meeting messages, chunking, link encoding; `DRY_RUN` output reviewed by you.
-3. 🟡 **Bot:** (built and unit-tested; needs a live test on a private server) forum post creation, tagging, mention, SQLite state, `/agenda` commands; tested on a private test server.
+3. 🟡 **Bot:** (built and unit-tested; needs a live test on a private server) forum post creation, tagging, mention, SQLite state, multiple servers, `/agenda` commands including `setup`.
 4. 🟡 **Azure:** Table Storage backend, Dockerfile, Bicep, CI image build and CI deploy job done (OIDC, `infra/setup-github-deploy.sh`); first deploy pending.
-5. **Go live:** point at the real forum channel; watch the first committee day (Jan 12, 2027) and the board day (Jan 26, 2027).
+5. **Go live:** run `/agenda setup` in the real server; watch the first committee day (Jan 12, 2027) and the board day (Jan 26, 2027).
 
 ## Open items
 - The Dec 18, 2026 special-called board meeting is upcoming now and is a good first live test.

@@ -5,10 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from agendabot.config import Config
-from agendabot.publisher import MessageGone, PostGone
+from agendabot.publisher import ForumUnavailable, MessageGone, PostGone
 from agendabot.source import extract_meeting_rows
-from agendabot.store import MemoryStore
+from agendabot.store import GuildSettings, MemoryStore
 from agendabot.sync import RETRY, Syncer
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -16,6 +15,7 @@ DEC8 = date(2026, 12, 8)
 AUDIT = "2026-12-08 Audit Committee Meeting"
 BOARD = "2026-12-08 DART Board of Directors Meeting"
 TRNI = "2026-12-08 Notice of DART Board Possible Quorum at City of Dallas TRNI Meeting"
+GUILD = 10
 
 
 class FakeDiscord:
@@ -23,12 +23,22 @@ class FakeDiscord:
 
     def __init__(self):
         self._ids = itertools.count(1)
-        self.threads: dict[int, dict] = {}  # id -> {"title", "messages": {id: content}, "pinged"}
+        self.threads: dict[int, dict] = {}  # id -> {"title", "messages": {id: content}, "pinged", "forum", ...}
         self.calls: list[tuple] = []
+        self.missing_forums: set[int] = set()
 
-    async def create_post(self, title, messages, ping_role_id):
+    async def create_post(self, target, title, messages):
+        if target.forum_channel_id in self.missing_forums:
+            raise ForumUnavailable(f"forum channel {target.forum_channel_id} not found")
         tid = next(self._ids)
-        self.threads[tid] = {"title": title, "messages": {tid: messages[0]}, "pinged": ping_role_id}
+        self.threads[tid] = {
+            "title": title,
+            "messages": {tid: messages[0]},
+            "pinged": target.ping_role_id,
+            "forum": target.forum_channel_id,
+            "guild": target.guild_id,
+            "tag": target.tag_name,
+        }
         ids = [tid]
         for m in messages[1:]:
             mid = next(self._ids)
@@ -63,8 +73,8 @@ class FakeDiscord:
         self._thread(tid)["title"] = title
         self.calls.append(("rename", tid))
 
-    def post_url(self, tid):
-        return f"fake://{tid}"
+    def post_url(self, guild_id, tid):
+        return f"fake://{guild_id}/{tid}"
 
     def shown(self, tid):
         """Messages in display order."""
@@ -113,9 +123,11 @@ PDFS = {
 def env():
     source, discord, store = FakeSource(), FakeDiscord(), MemoryStore()
 
-    def make(**config):
-        cfg = Config(mention_role_id=42, **config)
-        return Syncer(cfg, store, discord, source.page, source.pdf, today=lambda: DEC8)
+    def make(**settings):
+        """A Syncer with one server set up (forum 20, pinging role 42) unless overridden."""
+        s = {"guild_id": GUILD, "forum_channel_id": 20, "mention_role_id": 42, **settings}
+        store._settings[s["guild_id"]] = GuildSettings(**s).to_json()
+        return Syncer(store, discord, source.page, source.pdf, today=lambda: DEC8)
 
     return source, discord, store, make
 
@@ -130,16 +142,17 @@ async def test_first_poll_creates_one_post_per_day(env):
     source.use(AUDIT, BOARD)
     result = await make().run()
 
-    assert result.created == ["2026-12-08"] and not result.errors
+    assert result.created == ["10/2026-12-08"] and not result.errors
     tid = _only_thread(discord)
     thread = discord.threads[tid]
     assert thread["title"] == "DART Meetings – Tue, Dec 8, 2026"
     assert thread["pinged"] == 42
+    assert (thread["forum"], thread["guild"], thread["tag"]) == (20, GUILD, "DART")
     shown = discord.shown(tid)
     assert shown[0].startswith("<@&42>\n📅 **Tuesday, December 8, 2026** · 2 meetings")
     assert shown[1].startswith("## 2:30 PM · Audit Committee")
     assert any(m.startswith("## 6:15 PM · Board of Directors") for m in shown)
-    state = (await store.get("2026-12-08"))
+    state = (await store.get_day(GUILD, "2026-12-08"))
     assert state.message_ids == sorted(thread["messages"])
     assert state.meeting_keys == ["2026-12-08:audit-committee-meeting", "2026-12-08:dart-board-of-directors-meeting"]
 
@@ -153,7 +166,7 @@ async def test_second_poll_changes_nothing(env):
     fetches = source.pdf_fetches
 
     result = await syncer.run()
-    assert result.unchanged == ["2026-12-08"]
+    assert result.unchanged == ["10/2026-12-08"]
     assert discord.calls == []
     assert source.pdf_fetches == fetches
 
@@ -169,7 +182,7 @@ async def test_new_presentation_edits_only_that_message(env):
 
     source.use(AUDIT)
     result = await syncer.run()
-    assert result.updated == ["2026-12-08"]
+    assert result.updated == ["10/2026-12-08"]
     assert [c[0] for c in discord.calls] == ["edit"]  # one message edited, no notice, no ping
     assert "%28item-5%29" in "".join(discord.shown(tid))
 
@@ -184,11 +197,11 @@ async def test_meeting_added_to_day(env):
 
     source.use(AUDIT, BOARD)
     result = await syncer.run()
-    assert result.updated == ["2026-12-08"]
+    assert result.updated == ["10/2026-12-08"]
     assert discord.threads[tid]["title"] == "DART Meetings – Tue, Dec 8, 2026"
     assert len(discord.threads) == 1  # same post, not a new one
 
-    state = (await store.get("2026-12-08"))
+    state = (await store.get_day(GUILD, "2026-12-08"))
     tracked = [discord.threads[tid]["messages"][i] for i in state.message_ids]
     assert tracked[1].startswith("## 2:30 PM · Audit Committee")
     assert tracked[2].startswith("## 6:15 PM · Board of Directors")
@@ -207,7 +220,7 @@ async def test_meeting_removed_from_day(env):
     await syncer.run()
     shown = discord.shown(tid)
     assert not any("Board of Directors" in m for m in shown[1:])
-    assert (await store.get("2026-12-08")).message_ids == sorted(discord.threads[tid]["messages"])
+    assert (await store.get_day(GUILD, "2026-12-08")).message_ids == sorted(discord.threads[tid]["messages"])
     assert discord.threads[tid]["title"] == "Audit Committee Meeting – Tue, Dec 8, 2026"
 
 
@@ -221,10 +234,10 @@ async def test_deleted_post_is_recreated(env):
 
     source.use(AUDIT)
     result = await syncer.run()
-    assert result.created == ["2026-12-08"]
+    assert result.created == ["10/2026-12-08"]
     new = _only_thread(discord)
     assert new != old
-    assert (await store.get("2026-12-08")).thread_id == new
+    assert (await store.get_day(GUILD, "2026-12-08")).thread_id == new
 
 
 async def test_deleted_message_is_resent(env):
@@ -233,12 +246,12 @@ async def test_deleted_message_is_resent(env):
     syncer = make()
     await syncer.run()
     tid = _only_thread(discord)
-    audit_msg = (await store.get("2026-12-08")).message_ids[1]
+    audit_msg = (await store.get_day(GUILD, "2026-12-08")).message_ids[1]
     del discord.threads[tid]["messages"][audit_msg]
 
     source.use(AUDIT)
     await syncer.run()
-    state = (await store.get("2026-12-08"))
+    state = (await store.get_day(GUILD, "2026-12-08"))
     assert state.message_ids[1] != audit_msg
     assert discord.threads[tid]["messages"][state.message_ids[1]].startswith("## 2:30 PM · Audit Committee")
 
@@ -251,13 +264,13 @@ async def test_pdf_failure_retries_next_poll(env):
     await syncer.run()
     tid = _only_thread(discord)
     assert "Couldn't read the agenda items" in discord.shown(tid)[1]
-    assert (await store.get("2026-12-08")).fingerprint == RETRY
+    assert (await store.get_day(GUILD, "2026-12-08")).fingerprint == RETRY
 
     source.fail_pdfs = False
     result = await syncer.run()
-    assert result.updated == ["2026-12-08"]
+    assert result.updated == ["10/2026-12-08"]
     assert "1\\. Approval of Minutes" in discord.shown(tid)[1]
-    assert (await store.get("2026-12-08")).fingerprint != RETRY
+    assert (await store.get_day(GUILD, "2026-12-08")).fingerprint != RETRY
 
 
 async def test_page_failure_publishes_nothing(env):
@@ -287,3 +300,70 @@ async def test_past_days_are_ignored(env):
     syncer._today = lambda: date(2026, 12, 9)
     result = await syncer.run()
     assert result.created == [] and discord.calls == []
+
+
+# --- several servers ----------------------------------------------------------------------
+
+
+async def test_each_server_gets_its_own_post(env):
+    source, discord, store, make = env
+    source.use(AUDIT, TRNI)
+    make()  # server 10: forum 20, pings 42, no quorum notices
+    syncer = make(guild_id=11, forum_channel_id=21, mention_role_id=None, include_quorum_notices=True, tag_name="Transit")
+    fetches_before = source.pdf_fetches
+
+    result = await syncer.run()
+    assert sorted(result.created) == ["10/2026-12-08", "11/2026-12-08"]
+    by_guild = {t["guild"]: t for t in discord.threads.values()}
+    assert by_guild[10]["forum"] == 20 and by_guild[10]["pinged"] == 42 and by_guild[10]["tag"] == "DART"
+    assert by_guild[11]["forum"] == 21 and by_guild[11]["pinged"] is None and by_guild[11]["tag"] == "Transit"
+    assert by_guild[10]["title"] == "Audit Committee Meeting – Tue, Dec 8, 2026"
+    assert by_guild[11]["title"] == "DART Meetings – Tue, Dec 8, 2026"  # includes the quorum notice
+    # Each PDF is downloaded once, however many servers use it.
+    assert source.pdf_fetches - fetches_before == 2
+
+
+async def test_run_for_one_server_only(env):
+    source, discord, store, make = env
+    source.use(AUDIT)
+    make()
+    syncer = make(guild_id=11, forum_channel_id=21)
+    result = await syncer.run(guild_id=11)
+    assert result.created == ["11/2026-12-08"]
+    assert [t["guild"] for t in discord.threads.values()] == [11]
+
+
+async def test_missing_forum_affects_only_that_server(env):
+    source, discord, store, make = env
+    source.use(AUDIT)
+    make()
+    syncer = make(guild_id=11, forum_channel_id=21)
+    discord.missing_forums.add(21)
+    result = await syncer.run()
+    assert result.created == ["10/2026-12-08"]
+    assert result.errors == ["11/2026-12-08: forum channel 21 not found"]
+
+
+async def test_channel_move_reposts_in_new_forum(env):
+    source, discord, store, make = env
+    source.use(AUDIT)
+    await make().run()
+    (old,) = discord.threads
+
+    # What /agenda setup does when the channel changes:
+    syncer = make(forum_channel_id=99)
+    await store.clear_days(GUILD)
+    result = await syncer.run(GUILD)
+    assert result.created == ["10/2026-12-08"]
+    new = next(t for t in discord.threads if t != old)
+    assert discord.threads[new]["forum"] == 99
+    assert (await store.get_day(GUILD, "2026-12-08")).thread_id == new
+
+
+async def test_no_servers_set_up_does_nothing(env):
+    source, discord, store, make = env
+    source.use(AUDIT)
+    syncer = Syncer(store, discord, source.page, source.pdf, today=lambda: DEC8)
+    result = await syncer.run()
+    assert result.summary() == "0 created, 0 updated, 0 unchanged"
+    assert discord.calls == []

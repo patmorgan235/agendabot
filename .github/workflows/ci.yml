@@ -46,7 +46,8 @@ jobs:
 
   deploy:
     # Deploys infra/main.bicep with the image just built. Skipped until Azure is set up
-    # (infra/setup-github-deploy.sh sets the AZURE_* repository variables).
+    # (infra/setup-github-deploy.sh sets the AZURE_* variables), and stops early until the
+    # DISCORD_TOKEN secret is set (secrets can't be used in a job's `if`).
     needs: image
     if: vars.AZURE_CLIENT_ID != ''
     runs-on: ubuntu-latest
@@ -64,29 +65,30 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check settings
+        id: check
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
-          FORUM_CHANNEL_ID: ${{ vars.FORUM_CHANNEL_ID }}
         run: |
-          missing=""
-          [ -n "$DISCORD_TOKEN" ] || missing="$missing DISCORD_TOKEN (production environment secret)"
-          [ -n "$FORUM_CHANNEL_ID" ] || missing="$missing FORUM_CHANNEL_ID (repository variable)"
-          [ -n "$RG" ] || missing="$missing AZURE_RESOURCE_GROUP (repository variable)"
-          if [ -n "$missing" ]; then echo "::error::Missing:$missing. See infra/README.md."; exit 1; fi
+          [ -n "$RG" ] || { echo "::error::Missing the AZURE_RESOURCE_GROUP repository variable. See infra/README.md."; exit 1; }
+          if [ -z "$DISCORD_TOKEN" ]; then
+            echo "::warning::Not deploying: set the DISCORD_TOKEN secret in the production environment. See infra/README.md."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: azure/login@v2
+        if: steps.check.outputs.ready == 'true'
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Deploy
+        if: steps.check.outputs.ready == 'true'
         env:
           AGENDABOT_IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
-          FORUM_CHANNEL_ID: ${{ vars.FORUM_CHANNEL_ID }}
-          MENTION_ROLE_ID: ${{ vars.MENTION_ROLE_ID }}
-          INCLUDE_QUORUM_NOTICES: ${{ vars.INCLUDE_QUORUM_NOTICES || 'false' }}
           POLL_MINUTES: ${{ vars.POLL_MINUTES || '120' }}
         run: |
           az deployment group create \
@@ -97,6 +99,7 @@ jobs:
           echo "Deployed $AGENDABOT_IMAGE" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Wait for the new revision to run
+        if: steps.check.outputs.ready == 'true'
         run: |
           for _ in $(seq 1 30); do
             read -r name state running < <(az containerapp revision list -n agendabot -g "$RG" \
