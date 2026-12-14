@@ -74,7 +74,7 @@ agendabot/
     matching.py      # ✅ link presentation rows to agenda items
     models.py        # ✅ Meeting, AgendaItem, Presentation, Header dataclasses
     preview.py       # ✅ `uv run agendabot-preview`: print parsed live data, no Discord
-    render.py        # Meeting -> forum post title + message chunks (2,000-char limit)
+    render.py        # ✅ MeetingDay -> forum post title + messages (2,000-char limit)
     store.py         # StateStore protocol: TableStorageStore, plus SqliteStore for local dev
     bot.py           # discord.py client, poll loop (tasks.loop), /agenda commands
     __main__.py
@@ -169,8 +169,8 @@ agendabot/
 - Bicep in `infra/`; a GitHub Actions workflow builds, pushes and runs `az containerapp update`.
 
 ## Milestones
-1. **Parser:** `source.py` + `agenda_pdf.py` + the presentation matcher, with tests against saved fixtures (board, committee and special-called agendas, plus the edge-case rows above).
-2. **Renderer:** day overview plus per-meeting messages, chunking, link encoding; `DRY_RUN` output reviewed by you.
+1. ✅ **Parser:** `source.py` + `agenda_pdf.py` + the presentation matcher, with tests against saved fixtures (board, committee and special-called agendas, plus the edge-case rows above).
+2. ✅ **Renderer:** day overview plus per-meeting messages, chunking, link encoding; `DRY_RUN` output reviewed by you.
 3. **Bot:** forum post creation, tagging, mention, SQLite state, `/agenda` commands; tested on a private test server.
 4. **Azure:** Table Storage backend, Dockerfile, Bicep, CI deploy.
 5. **Go live:** point at the real forum channel; watch the first committee day (Jan 12, 2027) and the board day (Jan 26, 2027).

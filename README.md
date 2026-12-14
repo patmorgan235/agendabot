@@ -4,7 +4,7 @@ A Discord bot that creates one forum post per meeting day for upcoming Dallas Ar
 committee meetings. Each post covers every meeting that day; agenda items link to their staff presentations once
 DART posts them.
 
-Status: the parser is done; the Discord bot is next. See [PLAN.md](PLAN.md).
+Status: the parser and post builder are done; the Discord bot is next. See [PLAN.md](PLAN.md).
 
 ## Development
 
@@ -13,7 +13,7 @@ Requires [uv](https://docs.astral.sh/uv/).
 ```sh
 uv sync
 uv run pytest                          # tests run against saved pages and PDFs in tests/fixtures
-uv run agendabot-preview               # parse the live dart.org page and print upcoming meetings
+uv run agendabot-preview               # print the posts the bot would make for upcoming meetings
 uv run agendabot-preview --archive --limit 3
 ```
 

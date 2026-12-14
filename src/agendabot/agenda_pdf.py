@@ -74,7 +74,8 @@ def parse_agenda_text(text: str) -> ParsedAgenda:
     lines = [_clean(line) for line in text.splitlines()]
     lines = [line for line in lines if line and not _PAGE_HEADER.match(line)]
 
-    agenda = ParsedAgenda(location=_find_location(lines))
+    room, address = _find_location(lines)
+    agenda = ParsedAgenda(room=room, address=address)
 
     start = next(
         (i for i, line in enumerate(lines) if (m := _ITEM.match(line)) and m.group(1) == "1"),
@@ -179,7 +180,7 @@ def _split_names(text: str) -> list[str]:
     return [n for n in (_clean(p) for p in text.split("/")) if n]
 
 
-def _find_location(lines: list[str]) -> str | None:
+def _find_location(lines: list[str]) -> tuple[str | None, str | None]:
     """Room and street address from the agenda's heading block."""
     for i, line in enumerate(lines[:25]):
         if _ITEM.match(line):
@@ -189,9 +190,8 @@ def _find_location(lines: list[str]) -> str | None:
         address = line
         if not _ZIP.search(address) and i + 1 < len(lines) and _ZIP.search(lines[i + 1]):
             address = f"{address}, {lines[i + 1]}"
-        room = _room_before(lines, i)
-        return f"{room}, {address}" if room else address
-    return None
+        return _room_before(lines, i), address
+    return None, None
 
 
 def _room_before(lines: list[str], address_index: int) -> str | None:

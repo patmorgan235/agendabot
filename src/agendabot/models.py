@@ -56,7 +56,12 @@ class ParsedAgenda:
     """What we can read out of an agenda PDF."""
 
     entries: list[Header | AgendaItem] = field(default_factory=list)
-    location: str | None = None
+    room: str | None = None  # e.g. "DART Conference Room C – 1st Floor"
+    address: str | None = None  # e.g. "1401 Pacific Ave., Dallas, Texas 75202"
+
+    @property
+    def location(self) -> str | None:
+        return ", ".join(p for p in (self.room, self.address) if p) or None
 
     @property
     def items(self) -> list[AgendaItem]:
