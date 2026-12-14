@@ -36,13 +36,20 @@ az identity create -g "$RG" -n "$IDENTITY" -o none
 CLIENT_ID="$(az identity show -g "$RG" -n "$IDENTITY" --query clientId -o tsv)"
 PRINCIPAL_ID="$(az identity show -g "$RG" -n "$IDENTITY" --query principalId -o tsv)"
 
-SUBJECT="repo:${REPO}:environment:${ENVIRONMENT}"
-if ! az identity federated-credential show -g "$RG" --identity-name "$IDENTITY" -n github-production -o none 2>/dev/null; then
-  az identity federated-credential create -g "$RG" --identity-name "$IDENTITY" -n github-production \
+# The subject GitHub puts in the job's sign-in token. Ask GitHub for its prefix: depending on the
+# repo's settings it's "repo:owner/name" or the immutable "repo:owner@<id>/name@<id>".
+PREFIX="$(gh api "repos/${REPO}/actions/oidc/customization/sub" --jq '.sub_claim_prefix // empty' 2>/dev/null || true)"
+SUBJECT="${PREFIX:-repo:${REPO}}:environment:${ENVIRONMENT}"
+CURRENT="$(az identity federated-credential show -g "$RG" --identity-name "$IDENTITY" -n github-production \
+  --query subject -o tsv 2>/dev/null || true)"
+if [ "$CURRENT" != "$SUBJECT" ]; then
+  verb=create; [ -n "$CURRENT" ] && verb=update
+  az identity federated-credential "$verb" -g "$RG" --identity-name "$IDENTITY" -n github-production \
     --issuer https://token.actions.githubusercontent.com \
     --subject "$SUBJECT" \
     --audiences api://AzureADTokenExchange -o none
 fi
+echo "Trusted subject: $SUBJECT"
 
 assign() { # role, [condition]
   # Filter by principal ID locally: --assignee would look the identity up in Entra ID, which

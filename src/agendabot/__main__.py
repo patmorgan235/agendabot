@@ -60,6 +60,8 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     logging.getLogger("discord.http").setLevel(logging.WARNING)
+    # The Azure SDK logs every request and response, headers included, at INFO.
+    logging.getLogger("azure").setLevel(logging.WARNING)
 
     if args.dry_run or config.dry_run:
         sys.exit(asyncio.run(dry_run(args.quorum)))

@@ -103,7 +103,7 @@ jobs:
         run: |
           for _ in $(seq 1 30); do
             read -r name state running < <(az containerapp revision list -n agendabot -g "$RG" \
-              --query "sort_by([?properties.active], &properties.createdTime)[-1].[name, properties.provisioningState, properties.runningState]" -o tsv)
+              --query "join(' ', sort_by([?properties.active], &properties.createdTime)[-1].[name, properties.provisioningState, properties.runningState])" -o tsv)
             echo "$name: provisioning=$state running=$running"
             case "$running" in
               Running|RunningAtMaxScale) echo "Revision $name is running." >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
