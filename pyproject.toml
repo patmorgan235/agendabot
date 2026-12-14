@@ -5,12 +5,14 @@ description = "Discord bot that posts upcoming DART board and committee meeting 
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "httpx>=0.29.0",
-    "pdfplumber>=0.11.11",
+    "aiohttp>=3.14.5",
+    "discord-py>=2.4",
+    "pypdf>=7.4.0",
     "tzdata>=2026.6",
 ]
 
 [project.scripts]
+agendabot = "agendabot.__main__:main"
 agendabot-preview = "agendabot.preview:main"
 
 [build-system]
@@ -24,3 +26,4 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = ["ignore:'audioop' is deprecated:DeprecationWarning"]

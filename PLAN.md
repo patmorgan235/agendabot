@@ -16,7 +16,7 @@ agenda items, linked to staff presentations when DART posts them.
 | Post content | Per meeting: summary (body, date, time, location, agenda PDF, packet) + numbered item list; items link to their staff presentation when one is posted |
 | Forum tag | Every post is tagged **`DART`** |
 | Mentions | Role to mention is **configurable** (optional; blank means no mention) |
-| Stack | Python 3.12, `discord.py`, `httpx`, `pdfplumber` (or `pypdf`) |
+| Stack | Python 3.12, `discord.py` (its `aiohttp` also fetches dart.org), `pypdf`, `tzdata` |
 | Hosting | **Azure Container Apps** (min replicas = 1), state in **Azure Table Storage** |
 
 ## Data source (verified 2026-12-14)
@@ -68,16 +68,18 @@ optional admin-channel message) when the HTML no longer contains the data array.
 ```
 agendabot/
   src/agendabot/
-    config.py        # pydantic-settings, reads env vars
+    config.py        # ✅ settings from env vars
+    store.py         # ✅ posted-day state: SqliteStore (local), MemoryStore (tests/dry run); TableStore next
+    publisher.py     # ✅ DiscordPublisher, DryRunPublisher
+    sync.py          # ✅ one poll: create/update one post per day
+    bot.py           # ✅ discord.py client, poll loop, /agenda latest, /agenda refresh
+    __main__.py      # ✅ `agendabot` and `agendabot --dry-run`
     source.py        # ✅ fetch page HTML, extract JSON, group rows into Meeting objects
     agenda_pdf.py    # ✅ parse item list, section headers, location from the agenda PDF
     matching.py      # ✅ link presentation rows to agenda items
     models.py        # ✅ Meeting, AgendaItem, Presentation, Header dataclasses
     preview.py       # ✅ `uv run agendabot-preview`: print parsed live data, no Discord
     render.py        # ✅ MeetingDay -> forum post title + messages (2,000-char limit)
-    store.py         # StateStore protocol: TableStorageStore, plus SqliteStore for local dev
-    bot.py           # discord.py client, poll loop (tasks.loop), /agenda commands
-    __main__.py
   tests/             # parser tests against saved HTML/PDF fixtures
   Dockerfile
   infra/             # Bicep: Container Apps env + app, Storage account, Key Vault, Log Analytics
@@ -154,11 +156,18 @@ agendabot/
 | `DRY_RUN` | Print posts to stdout instead of sending them |
 
 ## Discord setup (you)
-1. Create an application at https://discord.com/developers/applications and add a bot user. No privileged intents are needed.
-2. Invite it with the scopes `bot` and `applications.commands`, and the permissions: View Channel, Send Messages,
-   Send Messages in Threads, Create Public Threads, Embed Links, Mention Everyone (only needed if the role isn't mentionable),
-   Manage Threads (only needed to create the `DART` tag; you can create the tag by hand instead).
-3. Copy the forum channel ID (Developer Mode → right-click → Copy ID).
+1. At https://discord.com/developers/applications, click **New Application** (name it, for example, "DART Agendas").
+2. **Bot** tab: click **Reset Token** and copy the token into `.env` as `DISCORD_TOKEN`. Leave all
+   *Privileged Gateway Intents* off; the bot doesn't need them. Turning off *Public Bot* is optional.
+3. **General Information** tab: copy the **Application ID**.
+4. Invite the bot (replace `APP_ID`):
+   `https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot%20applications.commands&permissions=309237713920`
+   That grants only: View Channels, Send Messages / Create Posts, Read Message History,
+   Create Public Threads, Send Messages in Threads.
+5. In the forum channel, create a tag named **DART** by hand (the bot would need Manage Channels to create it).
+6. Turn on Developer Mode (User Settings → Advanced), right-click the forum channel → **Copy Channel ID**
+   → `FORUM_CHANNEL_ID`. For pings, right-click the role in Server Settings → Roles → **Copy Role ID**
+   → `MENTION_ROLE_ID`. The role must be mentionable, or the bot needs Mention Everyone.
 
 ## Azure deployment
 - Container Registry (or GHCR) → Container Apps environment → app with `minReplicas=1`, `maxReplicas=1`
@@ -171,7 +180,7 @@ agendabot/
 ## Milestones
 1. ✅ **Parser:** `source.py` + `agenda_pdf.py` + the presentation matcher, with tests against saved fixtures (board, committee and special-called agendas, plus the edge-case rows above).
 2. ✅ **Renderer:** day overview plus per-meeting messages, chunking, link encoding; `DRY_RUN` output reviewed by you.
-3. **Bot:** forum post creation, tagging, mention, SQLite state, `/agenda` commands; tested on a private test server.
+3. 🟡 **Bot:** (built and unit-tested; needs a live test on a private server) forum post creation, tagging, mention, SQLite state, `/agenda` commands; tested on a private test server.
 4. **Azure:** Table Storage backend, Dockerfile, Bicep, CI deploy.
 5. **Go live:** point at the real forum channel; watch the first committee day (Jan 12, 2027) and the board day (Jan 26, 2027).
 

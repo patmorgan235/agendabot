@@ -1,6 +1,6 @@
 """Read the numbered item list and location out of a DART agenda PDF.
 
-Agenda text (via pdfplumber) looks like:
+Agenda text (via pypdf) looks like:
 
     Quorum = 10
     Agenda
@@ -31,7 +31,7 @@ from __future__ import annotations
 import io
 import re
 
-import pdfplumber
+import pypdf
 
 from agendabot.models import AgendaItem, Header, ParsedAgenda
 
@@ -41,7 +41,7 @@ _HEADER = re.compile(r"^([A-Z][A-Za-z&/’'\- ]{1,60}):\s*(.*)$")
 _HEADER_NOTE = re.compile(r"^(\d+)\s*[–-]\s*(\d+)\b.*will be discussed", re.IGNORECASE)
 _FOOTER = re.compile(
     r"^(\*|\+)(\s|$)"  # "* indicates a Briefing Item Only", lone "*", "+ indicates ..."
-    r"|^This is a Briefing Item"
+    r"|^\*?\s*This is a Briefing Item"
     r"|may go into Closed Session"
     r"|^Next meeting date"
     r"|^This facility is wheelchair"
@@ -62,8 +62,8 @@ _YEAR = re.compile(r"\b(19|20)\d{2}\b")
 
 
 def extract_text(pdf_bytes: bytes) -> str:
-    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-        return "\n".join(page.extract_text() or "" for page in pdf.pages)
+    reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+    return "\n".join(page.extract_text() or "" for page in reader.pages)
 
 
 def parse_agenda_pdf(pdf_bytes: bytes) -> ParsedAgenda:
@@ -139,6 +139,8 @@ def _as_header(line: str) -> Header | None:
     if not m:
         return None
     name, rest = m.group(1).strip(), m.group(2).strip()
+    if not _title_case(name):  # "The public may attend in person or view the meeting at:"
+        return None
     if rest and not _HEADER_NOTE.match(rest):
         return None
     return Header(text=name, note=rest or None)
@@ -180,9 +182,22 @@ def _split_names(text: str) -> list[str]:
     return [n for n in (_clean(p) for p in text.split("/")) if n]
 
 
+def _title_case(name: str) -> bool:
+    """Section headers are Title Case: "Development & Innovation", "Consent Items"."""
+    small = {"and", "of", "the", "for", "on", "in", "to", "a", "an"}
+    words = re.findall(r"[A-Za-z][\w’'-]*", name)
+    return bool(words) and all(w[0].isupper() or w in small for w in words)
+
+
 def _find_location(lines: list[str]) -> tuple[str | None, str | None]:
-    """Room and street address from the agenda's heading block."""
-    for i, line in enumerate(lines[:25]):
+    """Room and street address from the agenda's heading block.
+
+    The search starts at the meeting's date line, so a letterhead address above it
+    (the Trinity Railway Express agendas have one) isn't mistaken for the venue.
+    """
+    head = lines[:25]
+    start = next((i for i, line in enumerate(head) if _WEEKDAY.match(line)), 0)
+    for i, line in enumerate(head[start:], start):
         if _ITEM.match(line):
             break
         if not _ADDRESS.match(line):

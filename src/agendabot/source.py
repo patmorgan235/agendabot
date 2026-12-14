@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
-import httpx
+import aiohttp
 
 from agendabot.matching import item_numbers_from_title
 from agendabot.models import Document, Meeting, MeetingDay, Presentation
@@ -38,25 +38,23 @@ class SourceFormatError(Exception):
     """The page no longer looks the way the parser expects."""
 
 
-def http_client(**kwargs) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+def http_client() -> aiohttp.ClientSession:
+    """An HTTP session for dart.org. Create it inside a running event loop."""
+    return aiohttp.ClientSession(
         headers={"User-Agent": USER_AGENT},
-        follow_redirects=True,
-        timeout=httpx.Timeout(30.0),
-        **kwargs,
+        timeout=aiohttp.ClientTimeout(total=30),
+        raise_for_status=True,
     )
 
 
-async def fetch_text(client: httpx.AsyncClient, url: str = BOARD_PAGE_URL) -> str:
-    resp = await client.get(url)
-    resp.raise_for_status()
-    return resp.text
+async def fetch_text(session: aiohttp.ClientSession, url: str = BOARD_PAGE_URL) -> str:
+    async with session.get(url) as resp:
+        return await resp.text()
 
 
-async def fetch_bytes(client: httpx.AsyncClient, url: str) -> bytes:
-    resp = await client.get(url)
-    resp.raise_for_status()
-    return resp.content
+async def fetch_bytes(session: aiohttp.ClientSession, url: str) -> bytes:
+    async with session.get(url) as resp:
+        return await resp.read()
 
 
 _VAR_DATA = re.compile(r"var\s+data\s*=\s*(?=\[)")

@@ -4,7 +4,7 @@ A Discord bot that creates one forum post per meeting day for upcoming Dallas Ar
 committee meetings. Each post covers every meeting that day; agenda items link to their staff presentations once
 DART posts them.
 
-Status: the parser and post builder are done; the Discord bot is next. See [PLAN.md](PLAN.md).
+Status: the bot is built and tested offline; next are a live Discord test and the Azure deployment. See [PLAN.md](PLAN.md).
 
 ## Development
 
@@ -15,7 +15,18 @@ uv sync
 uv run pytest                          # tests run against saved pages and PDFs in tests/fixtures
 uv run agendabot-preview               # print the posts the bot would make for upcoming meetings
 uv run agendabot-preview --archive --limit 3
+uv run agendabot --dry-run             # one full poll, printing what would be posted
 ```
+
+## Running the bot
+
+1. Set up the Discord application and invite it: see "Discord setup" in [PLAN.md](PLAN.md).
+2. `cp .env.example .env` and fill in `DISCORD_TOKEN`, `FORUM_CHANNEL_ID` and, optionally, `MENTION_ROLE_ID`.
+3. `uv run --env-file .env agendabot`
+
+The bot checks dart.org every `POLL_MINUTES` (default 120) and keeps one forum post per meeting day up
+to date. `/agenda latest` links to the next meeting day's post; `/agenda refresh` (Manage Server only)
+checks dart.org immediately. Posted state lives in `agendabot.db`.
 
 ## Data source
 
