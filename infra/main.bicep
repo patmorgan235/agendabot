@@ -3,7 +3,9 @@
 // Creates, in the target resource group:
 //   - Log Analytics workspace (container logs, 30-day retention)
 //   - Storage account with the table that records posted meeting days (Entra ID auth only, no keys)
-//   - User-assigned managed identity with "Storage Table Data Contributor" on that account
+//   - Key Vault holding the Discord token (RBAC mode)
+//   - User-assigned managed identity with "Storage Table Data Contributor" on the storage account
+//     and "Key Vault Secrets User" on the vault, nothing else
 //   - Container Apps environment and the app: 1 always-on replica, no ingress
 //
 // Deploy: see infra/README.md.
@@ -18,8 +20,8 @@ param name string = 'agendabot'
 param image string
 
 @secure()
-@description('Discord bot token.')
-param discordToken string
+@description('Discord bot token. Required on the first deploy; afterwards, leave empty to keep the token already in Key Vault.')
+param discordToken string = ''
 
 @description('ID of the Discord forum channel to post in.')
 param forumChannelId string
@@ -44,6 +46,12 @@ var tableDataContributor = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
   '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3'
 )
+// Built-in role: Key Vault Secrets User (read secret values)
+var keyVaultSecretsUser = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '4633458b-17de-408a-b874-0445c86b69e6'
+)
+var tokenSecretName = 'discord-token'
 
 resource logs 'Microsoft.OperationalInsights/workspaces@2022-10-01' = {
   name: '${name}-logs'
@@ -92,6 +100,37 @@ resource tableAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
+resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+  name: take('${name}-${suffix}', 24)
+  location: location
+  properties: {
+    tenantId: subscription().tenantId
+    sku: { family: 'A', name: 'standard' }
+    enableRbacAuthorization: true
+    enableSoftDelete: true
+    softDeleteRetentionInDays: 7
+  }
+}
+
+// Written only when a token is passed, so later deploys keep the stored one.
+resource tokenSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (!empty(discordToken)) {
+  parent: vault
+  name: tokenSecretName
+  properties: {
+    value: discordToken
+  }
+}
+
+resource vaultAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(vault.id, identity.id, keyVaultSecretsUser)
+  scope: vault
+  properties: {
+    roleDefinitionId: keyVaultSecretsUser
+    principalId: identity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: '${name}-env'
   location: location
@@ -118,8 +157,14 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
     configuration: {
       activeRevisionsMode: 'Single'
       // No ingress: the bot only makes outbound connections.
+      // A versionless Key Vault reference: Container Apps picks up a new token value
+      // within about 30 minutes of it being set in the vault, without a redeploy.
       secrets: [
-        { name: 'discord-token', value: discordToken }
+        {
+          name: 'discord-token'
+          keyVaultUrl: '${vault.properties.vaultUri}secrets/${tokenSecretName}'
+          identity: identity.id
+        }
       ]
     }
     template: {
@@ -155,9 +200,12 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
   dependsOn: [
     tableAccess
     table
+    vaultAccess
+    tokenSecret
   ]
 }
 
 output appName string = app.name
 output storageAccount string = storage.name
 output tableEndpoint string = storage.properties.primaryEndpoints.table
+output keyVaultName string = vault.name

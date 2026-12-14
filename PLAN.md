@@ -181,8 +181,9 @@ See [infra/README.md](infra/README.md) for the steps. What `infra/main.bicep` cr
   managed identity gets *Storage Table Data Contributor* on that account only.
 - Log Analytics workspace (30 days) for container logs.
 - Image from **GHCR** (public, built by GitHub Actions on push to `main`), so no Azure Container Registry.
-- The Discord token is a **Container Apps secret**. Key Vault would add a resource and a role
-  assignment for a single secret; worth adding if more secrets appear.
+- The Discord token lives in **Key Vault** (RBAC mode). The container app references it with a
+  versionless URL, so a new token set in the vault is picked up within about 30 minutes, with no
+  redeploy. Only the bot's identity can read it (*Key Vault Secrets User*).
 - `azure_tables.py` uses the async `azure-data-tables` client with `azure-identity`'s
   `DefaultAzureCredential` (managed identity in Azure, `az login` locally).
 

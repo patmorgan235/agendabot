@@ -6,11 +6,13 @@
 |---|---|
 | Container Apps environment + app `agendabot` | Runs the bot: 1 always-on replica, 0.25 vCPU / 0.5 GiB, no inbound traffic |
 | Storage account (Table Storage) | Remembers which meeting days are posted. Entra ID sign-in only; account keys are disabled |
-| User-assigned managed identity | The bot signs in to Table Storage as this identity (*Storage Table Data Contributor* on the account only) |
+| Key Vault | Holds the Discord token. RBAC mode; deleted vaults are kept 7 days |
+| User-assigned managed identity | The bot signs in as this identity: *Storage Table Data Contributor* on the storage account and *Key Vault Secrets User* on the vault, nothing else |
 | Log Analytics workspace | Container logs, kept 30 days |
 
-The Discord token is stored as a Container Apps secret. The container image comes from GitHub Container
-Registry (GHCR), built by `.github/workflows/ci.yml` on every push to `main`.
+The Discord token lives in Key Vault; the container app references it there, so the token isn't
+stored on the app itself. The container image comes from GitHub Container Registry (GHCR), built by
+`.github/workflows/ci.yml` on every push to `main`.
 
 **Cost:** the always-on replica is the main cost; storage and logs are pennies. Container Apps
 bills per second of vCPU and memory after a monthly free grant. Check the
@@ -18,9 +20,9 @@ bills per second of vCPU and memory after a monthly free grant. Check the
 
 ## One-time setup
 
-1. **Make the image public.** After CI's first push to `main`, open
-   GitHub → your profile → Packages → `agendabot` → Package settings → Change visibility → Public.
-   (The repo is public already. A private image would need registry credentials in the app.)
+1. **Check the image is public.** Azure pulls it without credentials. Packages published from this
+   public repo have been public so far; if a pull fails, open GitHub → your profile → Packages →
+   `agendabot` → Package settings → Change visibility → Public.
 
 2. **Register the resource providers** (only needed once per subscription):
    ```sh
@@ -39,7 +41,9 @@ bills per second of vCPU and memory after a monthly free grant. Check the
 
    az deployment group create -g agendabot-rg --parameters infra/main.bicepparam
    ```
-   Re-running the same command is safe: it updates whatever changed.
+   The first deploy needs `DISCORD_TOKEN`: it's written into Key Vault. On later deploys, leave
+   `DISCORD_TOKEN` unset to keep the stored token. Re-running the command is safe: it updates
+   whatever changed.
 
 4. **Watch it start:**
    ```sh
@@ -57,7 +61,28 @@ Deploy a new image after CI builds it:
 ```sh
 az containerapp update -n agendabot -g agendabot-rg --image ghcr.io/patmorgan235/agendabot:<sha>
 ```
-Change settings (channel, role, poll interval, token) by re-running the deploy command in step 3.
+Change settings (channel, role, poll interval) by re-running the deploy command in step 3.
+
+### Changing the Discord token
+
+If you reset the token in the Discord Developer Portal, either:
+
+- **Re-run the deploy** from step 3 with the new `DISCORD_TOKEN` exported. No extra permissions needed.
+- **Or set it in Key Vault directly.** This needs the *Key Vault Secrets Officer* role on the vault
+  for your own account, once:
+  ```sh
+  KV=$(az deployment group show -g agendabot-rg -n main --query properties.outputs.keyVaultName.value -o tsv)
+  az role assignment create --role "Key Vault Secrets Officer" \
+    --assignee "$(az ad signed-in-user show --query id -o tsv)" \
+    --scope "$(az keyvault show -n "$KV" --query id -o tsv)"
+  read -rs T && az keyvault secret set --vault-name "$KV" -n discord-token --value "$T" -o none; unset T
+  ```
+
+Either way, the app picks up the new value within about 30 minutes. To switch right away:
+```sh
+az containerapp revision restart -n agendabot -g agendabot-rg \
+  --revision "$(az containerapp show -n agendabot -g agendabot-rg --query properties.latestRevisionName -o tsv)"
+```
 
 ## Removing it
 
@@ -65,6 +90,13 @@ Change settings (channel, role, poll interval, token) by re-running the deploy c
 az group delete -n agendabot-rg
 ```
 This deletes the bot and its state table. Forum posts already in Discord stay.
+
+Key Vault keeps a deleted vault for 7 days and reserves its name. To redeploy into a resource group
+with the same name within that time, purge it first:
+```sh
+az keyvault list-deleted --query "[?starts_with(name, 'agendabot-')].name" -o tsv   # find it
+az keyvault purge -n <vault name>
+```
 
 ## Running against Azure state from your machine
 
