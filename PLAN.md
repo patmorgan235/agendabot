@@ -1,8 +1,8 @@
 # agendabot: project plan
 
-A Discord bot that creates a forum post for each upcoming Dallas Area Rapid Transit (DART)
-Board of Directors and committee meeting, with the agenda's items listed and linked to staff
-presentations when DART posts them.
+A Discord bot that creates one forum post per meeting day for upcoming Dallas Area Rapid Transit
+(DART) Board of Directors and committee meetings. Each post lists every meeting that day with its
+agenda items, linked to staff presentations when DART posts them.
 
 ## Requirements (decided)
 
@@ -12,7 +12,8 @@ presentations when DART posts them.
 | Quorum notices | "Notice of Possible Quorum" entries: **configurable**, off by default |
 | Triggers | Scheduled polling **and** a `/agenda` slash command |
 | Scope | **Upcoming meetings only**, no backfill |
-| Post content | Summary (body, date, time, location, agenda PDF, packet) + numbered item list; items link to their staff presentation when one is posted |
+| Post grouping | **One forum post per meeting day**; all of that day's meetings go in the same post |
+| Post content | Per meeting: summary (body, date, time, location, agenda PDF, packet) + numbered item list; items link to their staff presentation when one is posted |
 | Forum tag | Every post is tagged **`DART`** |
 | Mentions | Role to mention is **configurable** (optional; blank means no mention) |
 | Stack | Python 3.12, `discord.py`, `httpx`, `pdfplumber` (or `pypdf`) |
@@ -46,10 +47,13 @@ Page: `https://dart.org/about/public-access-information/board-meetings-informati
      row it disagreed with the `meetingItemNumber` field (field 6, title "Item 2").
   2. Ranges such as `(Item 7-11)` and `(Items 3 - 12)` link every item in the range.
   3. An item can have several presentations (seen once). Render them as `[Presentation 1](…) · [Presentation 2](…)`.
-  4. If there is no `(Item N)` prefix (for example "1-b: Executive Policy Brief", or "A. 26-3891A"),
-     fall back to the `meetingItemNumber` field when it is a plain number that exists in the PDF.
-  5. Anything still unmatched goes in a **"Other presentations"** list at the end of the post,
-     so no link is dropped.
+  4. `N-x:` titles such as "1-b: Executive Policy Brief" are sub-attachments of item N.
+  5. The `meetingItemNumber` field is **not** used: for the "1-b" rows it holds the row's sort
+     order (2, 3, 4, 5), which would link them to the wrong items.
+  6. Anything still unmatched (for example "2026-12-08 Dallas TRNI Presentation" on a quorum
+     notice) goes in a **"Other presentations"** list at the end of the post, so no link is dropped.
+  - Presentation URLs contain parentheses (`.../(item-7)-init-maintenance...pdf`). The renderer
+    must percent-encode `(` and `)` or Discord's `[text](url)` links break.
   - The item text in the post is the **PDF** wording (the table names are abbreviated); the link
     target is the presentation URL.
 - The archive page (`.../board-meetings-agenda-and-minutes-archive`) has the same structure, for history.
@@ -63,11 +67,13 @@ optional admin-channel message) when the HTML no longer contains the data array.
 
 ```
 agendabot/
-  agendabot/
+  src/agendabot/
     config.py        # pydantic-settings, reads env vars
-    source.py        # fetch page HTML, extract JSON, group rows into Meeting objects
-    agenda_pdf.py    # download PDF, parse item list, sections, location
-    models.py        # Meeting, AgendaItem dataclasses
+    source.py        # ✅ fetch page HTML, extract JSON, group rows into Meeting objects
+    agenda_pdf.py    # ✅ parse item list, section headers, location from the agenda PDF
+    matching.py      # ✅ link presentation rows to agenda items
+    models.py        # ✅ Meeting, AgendaItem, Presentation, Header dataclasses
+    preview.py       # ✅ `uv run agendabot-preview`: print parsed live data, no Discord
     render.py        # Meeting -> forum post title + message chunks (2,000-char limit)
     store.py         # StateStore protocol: TableStorageStore, plus SqliteStore for local dev
     bot.py           # discord.py client, poll loop (tasks.loop), /agenda commands
@@ -78,29 +84,46 @@ agendabot/
   .env.example
 ```
 
-### Meeting identity and change detection
-- Key: `{meetingDate}:{sortOrder}:{slug(title)}`.
-- Content hash over: agenda PDF URL plus `sfvrsn`, packet URL, and the set of presentation URLs.
-- State row: key → `thread_id`, `starter_message_id`, `extra_message_ids`, `hash`, `posted_at`.
+### Identity and change detection
+- A forum post is a `MeetingDay`: every meeting on one date, in start-time order.
+- Post key: the date, `2026-12-08`. Meeting key inside it: `{date}:{slug(body)}`.
+- Day fingerprint: a hash over each meeting's key and fingerprint (title, time, agenda URL with
+  `sfvrsn`, packet URL, presentation URLs). It changes when a meeting is added to or removed from the
+  day, or any meeting's documents change.
+- State row: date → `thread_id`, ordered `message_ids`, `meeting_keys`, `fingerprint`, `posted_at`.
 
 ### Poll loop (every `POLL_MINUTES`, default 120)
 1. Fetch the page and parse meetings. Keep those with `meetingDate >= today` (America/Chicago).
 2. Drop quorum notices unless `INCLUDE_QUORUM_NOTICES=true` (match on title "Possible Quorum").
-3. New meeting → parse the agenda PDF, create the forum post with the `DART` tag, mention the role if configured, save state.
-4. Known meeting whose hash changed → re-render and **edit** the existing messages. This matters
-   because presentations are often uploaded after the agenda, so their links fill in later.
-5. Unchanged → skip.
+3. Group the remaining meetings by date.
+4. New day → parse each meeting's agenda PDF, create the forum post with the `DART` tag, mention
+   the role if configured, save state.
+5. Known day whose fingerprint changed → re-render the whole day and update the post in place:
+   edit message 1..n, send extra messages if the day grew, delete leftovers if it shrank. The post
+   always reads in time order. This matters because DART publishes agendas for the same day at
+   different times, and uploads presentations after the agenda, so links fill in later.
+   - If a **meeting was added** to an existing day, also post a short "🆕 Added: Audit Committee
+     agenda" message in the thread (no role ping), so followers see activity; edits alone don't notify.
+6. Unchanged → skip.
 
-### Post format
-- **Title:** `Audit Committee – Tue, Dec 8, 2026` (body name with the date prefix removed; 100-char cap)
-- **Starter message:**
+### Post format (one post per day)
+- **Title:** with one meeting, its name: `Special Called DART Board of Directors' Meeting – Fri, Dec 18, 2026`.
+  With several: `DART Meetings – Tue, Dec 8, 2026`. Discord caps titles at 100 chars; the title is updated if the day grows.
+- **Message 1, the day overview:**
   ```
   @Role (if configured)
-  📅 Tuesday, December 8, 2026 · 2:30 PM
-  📍 DART Conference Room C – 1st Floor, 1401 Pacific Ave., Dallas
-  📄 Agenda PDF · 📦 Agenda Packet · 📺 Watch live
-
-  **Agenda**
+  📅 Tuesday, December 8, 2026 · 4 meetings · 📺 Watch live
+  • 2:00 PM – Special Committee on Safety and Security · Conference Room C
+  • 2:30 PM – Audit Committee · Conference Room C
+  • 3:30 PM – Committee-of-the-Whole (Work Session) · Board Room
+  • 6:15 PM – Board of Directors · Board Room
+  📍 1401 Pacific Ave., Dallas, TX 75202
+  ```
+  When every meeting is at the same address, it's shown once; otherwise each line has its own.
+- **Then one message per meeting**, in time order:
+  ```
+  ## 2:30 PM · Audit Committee
+  📍 DART Conference Room C – 1st Floor · 📄 Agenda · 📦 Packet
   1. Approval of Minutes: November 10, 2026
   2. Public Comments – Agenda Item Specific
   3. [Approval of FY2027 Goals and Performance Measures for Chief Audit Officer](presentation-url) +
@@ -108,11 +131,12 @@ agendabot/
   ...
   ```
 - Section headers from the PDF (Consent Items, Individual Items, and so on) shown in bold.
-- Overflow goes into follow-up messages in the same thread, which are edited in place on updates.
-- If PDF parsing fails: post the summary plus the presentation items from the JSON, with a note to see the PDF.
+- A meeting longer than one Discord message (2,000 chars) continues in the next message; the board
+  agenda is the one most likely to.
+- If PDF parsing fails for a meeting: its summary plus the presentation links from the page table, with a note to see the PDF.
 
 ### Slash commands
-- `/agenda latest [body]`: links to (or creates) the post for the next upcoming meeting.
+- `/agenda latest`: links to (or creates) the post for the next upcoming meeting day.
 - `/agenda refresh` (manage-server permission only): forces a poll now.
 
 ## Configuration (env vars)
@@ -122,7 +146,7 @@ agendabot/
 | `DISCORD_TOKEN` | Bot token (Key Vault secret) |
 | `FORUM_CHANNEL_ID` | Target forum channel |
 | `FORUM_TAG_NAME` | Default `DART`; created on the forum if missing |
-| `MENTION_ROLE_ID` | Optional role to ping on new posts |
+| `MENTION_ROLE_ID` | Optional role to ping when a new day's post is created |
 | `INCLUDE_QUORUM_NOTICES` | Default `false` |
 | `POLL_MINUTES` | Default `120` |
 | `STATE_BACKEND` | `table` (Azure) or `sqlite` (local) |
@@ -146,11 +170,10 @@ agendabot/
 
 ## Milestones
 1. **Parser:** `source.py` + `agenda_pdf.py` + the presentation matcher, with tests against saved fixtures (board, committee and special-called agendas, plus the edge-case rows above).
-2. **Renderer:** formatting, chunking, link joins; `DRY_RUN` output reviewed by you.
+2. **Renderer:** day overview plus per-meeting messages, chunking, link encoding; `DRY_RUN` output reviewed by you.
 3. **Bot:** forum post creation, tagging, mention, SQLite state, `/agenda` commands; tested on a private test server.
 4. **Azure:** Table Storage backend, Dockerfile, Bicep, CI deploy.
 5. **Go live:** point at the real forum channel; watch the first committee day (Jan 12, 2027) and the board day (Jan 26, 2027).
 
 ## Open items
 - The Dec 18, 2026 special-called board meeting is upcoming now and is a good first live test.
-- Confirm the bot posts once per meeting (one post per committee), not one post per meeting *day*.
