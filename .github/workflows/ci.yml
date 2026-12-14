@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch: # "Run workflow" button: rebuild and redeploy main
 
 permissions:
   contents: read
@@ -20,7 +21,7 @@ jobs:
   image:
     # Publishes ghcr.io/<owner>/agendabot:<sha> and :latest from main.
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -42,3 +43,71 @@ jobs:
             ghcr.io/${{ github.repository }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy:
+    # Deploys infra/main.bicep with the image just built. Skipped until Azure is set up
+    # (infra/setup-github-deploy.sh sets the AZURE_* repository variables).
+    needs: image
+    if: vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    environment: production # the Azure identity only trusts jobs in this environment
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # OIDC sign-in to Azure; no stored Azure credentials
+    env:
+      RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+      AZURE_EXTENSION_USE_DYNAMIC_INSTALL: yes_without_prompt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check settings
+        env:
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          FORUM_CHANNEL_ID: ${{ vars.FORUM_CHANNEL_ID }}
+        run: |
+          missing=""
+          [ -n "$DISCORD_TOKEN" ] || missing="$missing DISCORD_TOKEN (production environment secret)"
+          [ -n "$FORUM_CHANNEL_ID" ] || missing="$missing FORUM_CHANNEL_ID (repository variable)"
+          [ -n "$RG" ] || missing="$missing AZURE_RESOURCE_GROUP (repository variable)"
+          if [ -n "$missing" ]; then echo "::error::Missing:$missing. See infra/README.md."; exit 1; fi
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy
+        env:
+          AGENDABOT_IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          FORUM_CHANNEL_ID: ${{ vars.FORUM_CHANNEL_ID }}
+          MENTION_ROLE_ID: ${{ vars.MENTION_ROLE_ID }}
+          INCLUDE_QUORUM_NOTICES: ${{ vars.INCLUDE_QUORUM_NOTICES || 'false' }}
+          POLL_MINUTES: ${{ vars.POLL_MINUTES || '120' }}
+        run: |
+          az deployment group create \
+            --resource-group "$RG" \
+            --name "agendabot-${{ github.run_number }}" \
+            --parameters infra/main.bicepparam \
+            --output none
+          echo "Deployed $AGENDABOT_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for the new revision to run
+        run: |
+          for _ in $(seq 1 30); do
+            read -r name state running < <(az containerapp revision list -n agendabot -g "$RG" \
+              --query "sort_by([?properties.active], &properties.createdTime)[-1].[name, properties.provisioningState, properties.runningState]" -o tsv)
+            echo "$name: provisioning=$state running=$running"
+            case "$running" in
+              Running|RunningAtMaxScale) echo "Revision $name is running." >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+              Failed|Degraded) break ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Revision did not reach Running. Recent logs:"
+          az containerapp logs show -n agendabot -g "$RG" --tail 50 --type console || true
+          exit 1

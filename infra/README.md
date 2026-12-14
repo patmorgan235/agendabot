@@ -18,19 +18,57 @@ stored on the app itself. The container image comes from GitHub Container Regist
 bills per second of vCPU and memory after a monthly free grant. Check the
 [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/) for your region before deploying.
 
-## One-time setup
+## Deploying with GitHub Actions (recommended)
 
-1. **Check the image is public.** Azure pulls it without credentials. Packages published from this
-   public repo have been public so far; if a pull fails, open GitHub → your profile → Packages →
-   `agendabot` → Package settings → Change visibility → Public.
+The `deploy` job in `.github/workflows/ci.yml` runs after every push to `main` (and from the
+**Run workflow** button): tests → image → deploy. It signs in to Azure with GitHub's OIDC token, so
+no Azure credentials are stored in GitHub. Until the setup below is done, the job is skipped.
 
-2. **Register the resource providers** (only needed once per subscription):
+### One-time setup
+
+1. **Run the setup script** (needs `az` signed in as a subscription Owner, and `gh` signed in):
+   ```sh
+   infra/setup-github-deploy.sh agendabot-rg southcentralus
+   ```
+   It creates the resource group and a managed identity `agendabot-github-deploy` that trusts only
+   this repo's `production` environment. That identity gets *Contributor* on the resource group, plus
+   *Role Based Access Control Administrator* with a condition that lets it grant only the two roles
+   `main.bicep` needs. It also creates the `production` environment and sets the `AZURE_*` repository
+   variables. Safe to re-run.
+
+2. **Add the Discord settings to GitHub:**
+   ```sh
+   gh secret set DISCORD_TOKEN --env production      # prompts; input is hidden
+   gh variable set FORUM_CHANNEL_ID --body <forum channel id>
+   gh variable set MENTION_ROLE_ID --body <role id>  # optional
+   ```
+   Optional variables: `INCLUDE_QUORUM_NOTICES` (`true`/`false`), `POLL_MINUTES`.
+
+3. **Deploy:** push to `main`, or Actions → CI → **Run workflow**. The job waits for the new revision
+   to be running and fails with the container's recent logs if it isn't.
+
+Optional: in GitHub → Settings → Environments → `production`, add yourself as a required reviewer
+to approve each deploy before it runs.
+
+To change a setting or the token, update the variable or secret, then run the workflow again.
+The deploy writes the token into Key Vault each time.
+
+The image must be public, since Azure pulls it without credentials. Packages published from this
+public repo have been public so far; if a pull fails, open GitHub → your profile → Packages →
+`agendabot` → Package settings → Change visibility → Public.
+
+> Azure starts with an empty state table, so it doesn't know about posts made by a local test run.
+> Point the local test at a different forum channel, or delete the test posts before going live.
+
+## Deploying by hand
+
+1. **Register the resource providers** (only needed once per subscription):
    ```sh
    az provider register -n Microsoft.App --wait
    az provider register -n Microsoft.OperationalInsights --wait
    ```
 
-3. **Deploy.** Pick the image tag (the git commit SHA CI built) and enter the token without echoing it:
+2. **Deploy.** Pick the image tag (the git commit SHA CI built) and enter the token without echoing it:
    ```sh
    az group create -n agendabot-rg -l southcentralus
 
@@ -45,33 +83,31 @@ bills per second of vCPU and memory after a monthly free grant. Check the
    `DISCORD_TOKEN` unset to keep the stored token. Re-running the command is safe: it updates
    whatever changed.
 
-4. **Watch it start:**
+3. **Watch it start:**
    ```sh
    az containerapp logs show -n agendabot -g agendabot-rg --follow
    ```
    The new role assignment can take a few minutes to apply. If the first check logs a 403 from
    Table Storage, the bot retries after 10 minutes on its own.
 
-> Azure starts with an empty state table, so it doesn't know about posts made by a local test run.
-> Point the local test at a different forum channel, or delete the test posts before going live.
+## Updating by hand
 
-## Updating
-
-Deploy a new image after CI builds it:
+With GitHub Actions set up, pushing to `main` deploys. By hand, deploy a new image after CI builds it:
 ```sh
 az containerapp update -n agendabot -g agendabot-rg --image ghcr.io/patmorgan235/agendabot:<sha>
 ```
-Change settings (channel, role, poll interval) by re-running the deploy command in step 3.
+Change settings (channel, role, poll interval) by re-running the deploy command above.
 
 ### Changing the Discord token
 
 If you reset the token in the Discord Developer Portal, either:
 
-- **Re-run the deploy** from step 3 with the new `DISCORD_TOKEN` exported. No extra permissions needed.
+- **Update the `DISCORD_TOKEN` secret in GitHub and run the workflow**, or re-run the manual deploy
+  with the new `DISCORD_TOKEN` exported. No extra permissions needed.
 - **Or set it in Key Vault directly.** This needs the *Key Vault Secrets Officer* role on the vault
   for your own account, once:
   ```sh
-  KV=$(az deployment group show -g agendabot-rg -n main --query properties.outputs.keyVaultName.value -o tsv)
+  KV=$(az keyvault list -g agendabot-rg --query "[0].name" -o tsv)
   az role assignment create --role "Key Vault Secrets Officer" \
     --assignee "$(az ad signed-in-user show --query id -o tsv)" \
     --scope "$(az keyvault show -n "$KV" --query id -o tsv)"
@@ -89,7 +125,8 @@ az containerapp revision restart -n agendabot -g agendabot-rg \
 ```sh
 az group delete -n agendabot-rg
 ```
-This deletes the bot and its state table. Forum posts already in Discord stay.
+This deletes the bot, its state table and the GitHub deploy identity (re-run
+`infra/setup-github-deploy.sh` to deploy again). Forum posts already in Discord stay.
 
 Key Vault keeps a deleted vault for 7 days and reserves its name. To redeploy into a resource group
 with the same name within that time, purge it first:

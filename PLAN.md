@@ -181,6 +181,9 @@ See [infra/README.md](infra/README.md) for the steps. What `infra/main.bicep` cr
   managed identity gets *Storage Table Data Contributor* on that account only.
 - Log Analytics workspace (30 days) for container logs.
 - Image from **GHCR** (public, built by GitHub Actions on push to `main`), so no Azure Container Registry.
+- **Deploys run from GitHub Actions** after each push to `main`, signing in with OIDC as a managed
+  identity that trusts only the repo's `production` environment. Its rights: Contributor on the
+  resource group, and role-assignment rights limited by condition to the two roles the template grants.
 - The Discord token lives in **Key Vault** (RBAC mode). The container app references it with a
   versionless URL, so a new token set in the vault is picked up within about 30 minutes, with no
   redeploy. Only the bot's identity can read it (*Key Vault Secrets User*).
@@ -191,7 +194,7 @@ See [infra/README.md](infra/README.md) for the steps. What `infra/main.bicep` cr
 1. ✅ **Parser:** `source.py` + `agenda_pdf.py` + the presentation matcher, with tests against saved fixtures (board, committee and special-called agendas, plus the edge-case rows above).
 2. ✅ **Renderer:** day overview plus per-meeting messages, chunking, link encoding; `DRY_RUN` output reviewed by you.
 3. 🟡 **Bot:** (built and unit-tested; needs a live test on a private server) forum post creation, tagging, mention, SQLite state, `/agenda` commands; tested on a private test server.
-4. 🟡 **Azure:** (Table Storage backend, Dockerfile, Bicep and CI image build done; first deploy pending) Table Storage backend, Dockerfile, Bicep, CI deploy.
+4. 🟡 **Azure:** Table Storage backend, Dockerfile, Bicep, CI image build and CI deploy job done (OIDC, `infra/setup-github-deploy.sh`); first deploy pending.
 5. **Go live:** point at the real forum channel; watch the first committee day (Jan 12, 2027) and the board day (Jan 26, 2027).
 
 ## Open items
