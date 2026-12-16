@@ -128,8 +128,11 @@ agendabot/
   • 3:30 PM – Committee-of-the-Whole (Work Session) · Board Room
   • 6:15 PM – Board of Directors · Board Room
   📍 1401 Pacific Ave., Dallas, TX 75202
+  🗣️ Sign up for public comment
   ```
   When every meeting is at the same address, it's shown once; otherwise each line has its own.
+  The public comment link (DART's "Addressing the DART Board" online registration) is left out of
+  days that only have quorum notices.
 - **Then one message per meeting**, in time order:
   ```
   ## 2:30 PM · Audit Committee
@@ -145,12 +148,21 @@ agendabot/
   agenda is the one most likely to.
 - If PDF parsing fails for a meeting: its summary plus the presentation links from the page table, with a note to see the PDF.
 
+### Public comment reminder
+At 8 AM (America/Chicago) on a meeting day, the bot posts in that day's thread:
+"@here @PublicCommentRole Remember to sign up for public comments: register here" (the role only if
+`public_comment_role` is set). Once per server per day; `reminder_sent` in the day's state records it.
+A separate loop wakes at 8 AM (and at least hourly, and at start-up, so a restart after 8 AM catches
+up). It is skipped once the day's last meeting has started (`remind_until`), and on days with only
+quorum notices. `@here` needs the **Mention Everyone** permission in the forum; setup warns without it.
+
 ### Slash commands
 Global commands, usable in any server the bot is in. Admin-only commands check for **Manage Server**
 when they run (Discord's command permissions can't target subcommands).
-- `/agenda setup channel:<forum> [role:<role>] [quorum_notices:<bool>] [tag:<name>] [remove_role:<bool>]`
+- `/agenda setup channel:<forum> [role:<role>] [quorum_notices:<bool>] [tag:<name>] [remove_role:<bool>]
+  [public_comment_role:<role>] [remove_public_comment_role:<bool>]`
   (admin): checks the bot's permissions in that forum, whether the tag exists or can be created,
-  and whether the role can be pinged. Problems block saving; warnings don't. Options left out keep
+  and whether the roles can be pinged. Problems block saving; warnings don't. Options left out keep
   their current value. On save it posts the upcoming meeting days right away. Choosing a different
   forum reposts the upcoming days there; the old posts stay but are no longer updated.
 - `/agenda settings`: shows this server's settings.
@@ -182,9 +194,10 @@ Only deployment settings are env vars; per-server choices are made with `/agenda
    can add it to servers. (The invite link below still works for you while it's off.)
 3. **General Information** tab: copy the **Application ID**.
 4. Invite the bot (replace `APP_ID`):
-   `https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot%20applications.commands&permissions=274877975552`
+   `https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot%20applications.commands&permissions=274878106624`
    That grants only: View Channels, Send Messages (Create Posts on forums), Read Message History,
-   Send Messages in Threads. No privileged intents. The bot edits, deletes and renames only its own
+   Send Messages in Threads, and Mention Everyone (so the meeting-day reminder's `@here` pings; the
+   bot never sends `@everyone`). No privileged intents. The bot edits, deletes and renames only its own
    posts, which needs no extra permission. Keep the `DART` tag *not* moderator-only, or the bot will
    need Manage Threads to apply it.
    Repeat this step for each server.

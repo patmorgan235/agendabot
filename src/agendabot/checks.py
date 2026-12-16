@@ -29,6 +29,7 @@ def check_setup(
     tags: list[discord.ForumTag],
     tag_name: str,
     role: discord.Role | None,
+    comment_role: discord.Role | None = None,
 ) -> SetupCheck:
     """`perms` are the bot's permissions in the chosen forum channel."""
     result = SetupCheck()
@@ -48,12 +49,20 @@ def check_setup(
             "Turn off \"Only allow moderators to apply this tag\" or pick another tag."
         )
 
-    if role is not None:
-        if role.is_default():
+    for r in (role, comment_role):
+        if r is None:
+            continue
+        if r.is_default():
             result.problems.append("I won't ping @everyone. Pick a specific role.")
-        elif not role.mentionable and not perms.mention_everyone:
+        elif not r.mentionable and not perms.mention_everyone:
             result.warnings.append(
-                f"{role.mention} isn't mentionable, so my posts won't ping it. Turn on "
+                f"{r.mention} isn't mentionable, so my posts won't ping it. Turn on "
                 "\"Allow anyone to @mention this role\" in the role's settings."
             )
+
+    if not perms.mention_everyone:
+        result.warnings.append(
+            "The public comment reminder on meeting days says @here, but without "
+            "Mention Everyone in that forum it won't ping anyone."
+        )
     return result

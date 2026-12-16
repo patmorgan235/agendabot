@@ -8,22 +8,23 @@ import logging
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 
 from agendabot.agenda_pdf import parse_agenda_pdf
 from agendabot.models import MeetingDay, ParsedAgenda
 from agendabot.publisher import ForumUnavailable, MessageGone, PostGone, Publisher, Target
-from agendabot.render import added_notice, render_day
+from agendabot.render import added_notice, public_comment_reminder, render_day, takes_public_comment
 from agendabot.source import DART_TZ, group_by_day, parse_meetings, select_upcoming
 from agendabot.store import DayState, StateStore
 
 log = logging.getLogger(__name__)
 
 # Bump when rendering changes, so existing posts get re-rendered once.
-RENDER_VERSION = "1"
+RENDER_VERSION = "2"
 # Stored instead of a fingerprint when an agenda PDF failed, so the next poll tries again.
 RETRY = "retry"
 PDF_CACHE_SIZE = 64
+REMINDER_TIME = time(8, 0)  # America/Chicago, on the meeting day
 
 
 @dataclass
@@ -40,6 +41,12 @@ class SyncResult:
         return ", ".join(parts)
 
 
+@dataclass
+class ReminderResult:
+    sent: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
 class Syncer:
     def __init__(
         self,
@@ -48,12 +55,14 @@ class Syncer:
         fetch_page: Callable[[], Awaitable[str]],
         fetch_pdf: Callable[[str], Awaitable[bytes]],
         today: Callable[[], date] = lambda: datetime.now(DART_TZ).date(),
+        now: Callable[[], datetime] = lambda: datetime.now(DART_TZ),
     ) -> None:
         self.store = store
         self.publisher = publisher
         self._fetch_page = fetch_page
         self._fetch_pdf = fetch_pdf
         self._today = today
+        self._now = now
         self._lock = asyncio.Lock()
         self._pdf_cache: OrderedDict[str, ParsedAgenda] = OrderedDict()
 
@@ -129,6 +138,7 @@ class Syncer:
             try:
                 await self._update(state, day, post.title, post.messages, hashes)
                 state.fingerprint = stored_fp
+                state.remind_until = remind_until(day)
                 await self.store.put_day(target.guild_id, state)
                 return "updated"
             except PostGone:
@@ -145,6 +155,9 @@ class Syncer:
                 message_hashes=hashes,
                 meeting_keys=[m.key for m in day.meetings],
                 fingerprint=stored_fp,
+                remind_until=remind_until(day),
+                # A post recreated on the meeting day doesn't ping again.
+                reminder_sent=state.reminder_sent if state else False,
             ),
         )
         log.info("created post for %s in server %s: %s", day.key, target.guild_id, post.title)
@@ -181,6 +194,39 @@ class Syncer:
         state.meeting_keys = [m.key for m in day.meetings]
         log.info("updated post for %s", day.key)
 
+    async def send_reminders(self) -> ReminderResult:
+        """From 8 AM on a meeting day, post the public comment reminder in that day's thread, once
+        per server. Skipped once the day's last meeting has started (say, after an outage)."""
+        result = ReminderResult()
+        now = self._now()
+        if now.time() < REMINDER_TIME:
+            return result
+        today = now.date().isoformat()
+        async with self._lock:  # sync rewrites day state too
+            for settings in await self.store.all_settings():
+                label = f"{settings.guild_id}/{today}"
+                state = await self.store.get_day(settings.guild_id, today)
+                if state is None or state.reminder_sent or state.remind_until is None:
+                    continue
+                if now >= datetime.fromisoformat(state.remind_until):
+                    continue
+                role = settings.public_comment_role_id
+                try:
+                    await self.publisher.send_ping(state.thread_id, public_comment_reminder(role), role)
+                except PostGone:
+                    # The next poll recreates the post; the reminder goes out after that.
+                    log.warning("post for %s in server %s is gone; reminder waits", today, settings.guild_id)
+                    continue
+                except Exception as e:
+                    log.exception("couldn't send the public comment reminder for %s", label)
+                    result.errors.append(f"{label}: {e}")
+                    continue
+                state.reminder_sent = True
+                await self.store.put_day(settings.guild_id, state)
+                result.sent.append(label)
+                log.info("sent public comment reminder for %s", label)
+        return result
+
     async def _load_agendas(self, day: MeetingDay) -> tuple[dict[str, ParsedAgenda], bool]:
         """Parse each meeting's agenda PDF. Returns (agendas by meeting key, whether all succeeded)."""
         agendas: dict[str, ParsedAgenda] = {}
@@ -205,6 +251,17 @@ class Syncer:
                 self._pdf_cache.popitem(last=False)
             agendas[m.key] = parsed
         return agendas, complete
+
+
+def remind_until(day: MeetingDay) -> str | None:
+    """See DayState.remind_until. Without a start time for every meeting, the end of the day."""
+    if not takes_public_comment(day):
+        return None
+    meetings = [m for m in day.meetings if not m.is_quorum_notice]
+    starts = [m.start for m in meetings if m.start]
+    if len(starts) < len(meetings):
+        return datetime.combine(day.meeting_date + timedelta(days=1), time(0), DART_TZ).isoformat()
+    return max(starts).isoformat()
 
 
 def _hash(text: str) -> str:

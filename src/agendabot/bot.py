@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import aiohttp
 import discord
@@ -15,11 +15,12 @@ from agendabot.config import Config
 from agendabot.publisher import DiscordPublisher
 from agendabot.source import BOARD_PAGE_URL, DART_TZ, fetch_bytes, fetch_text, http_client
 from agendabot.store import DEFAULT_TAG, GuildSettings, StateStore
-from agendabot.sync import SyncResult, Syncer
+from agendabot.sync import REMINDER_TIME, SyncResult, Syncer
 
 log = logging.getLogger(__name__)
 
 RETRY_MINUTES = 10
+REMINDER_CHECK_MAX_SECONDS = 3600  # wake at least hourly, so a long sleep can't drift past 8 AM
 NOT_SET_UP = "Not set up here yet. An admin can run `/agenda setup`."
 NOT_ADMIN = "You need the Manage Server permission to do that."
 
@@ -28,6 +29,14 @@ def is_admin(interaction: discord.Interaction) -> bool:
     # Discord's own command permissions apply to the whole /agenda command, not to subcommands,
     # so admin-only subcommands check here.
     return interaction.permissions.manage_guild
+
+
+def seconds_until_reminder(now: datetime) -> float:
+    """Seconds from `now` (aware, America/Chicago) until the next 8 AM there."""
+    target = datetime.combine(now.date(), REMINDER_TIME, DART_TZ)
+    if target <= now:
+        target = datetime.combine(now.date() + timedelta(days=1), REMINDER_TIME, DART_TZ)
+    return target.timestamp() - now.timestamp()  # timestamps, so DST changes count right
 
 
 class AgendaBot(discord.Client):
@@ -42,6 +51,7 @@ class AgendaBot(discord.Client):
         self.syncer: Syncer | None = None
         self._http: aiohttp.ClientSession | None = None
         self._poll_task: asyncio.Task | None = None
+        self._remind_task: asyncio.Task | None = None
 
     async def setup_hook(self) -> None:
         self._http = http = http_client()  # aiohttp sessions must be made inside the event loop
@@ -54,6 +64,7 @@ class AgendaBot(discord.Client):
         self.tree.add_command(agenda_commands(self))
         await self.tree.sync()  # global commands, available in every server the bot is in
         self._poll_task = asyncio.create_task(self._poll_forever())
+        self._remind_task = asyncio.create_task(self._remind_forever())
 
     async def _poll_forever(self) -> None:
         await self.wait_until_ready()
@@ -67,6 +78,22 @@ class AgendaBot(discord.Client):
             # After a failure (dart.org down, Azure permissions still propagating), retry sooner.
             minutes = self.config.poll_minutes if ok else min(self.config.poll_minutes, RETRY_MINUTES)
             await asyncio.sleep(minutes * 60)
+
+    async def _remind_forever(self) -> None:
+        """Public comment reminders. Also checks at start-up, so a restart after 8 AM catches up."""
+        await self.wait_until_ready()
+        assert self.syncer is not None
+        while not self.is_closed():
+            ok = False
+            try:
+                ok = not (await self.syncer.send_reminders()).errors
+            except Exception:
+                log.exception("reminder check failed")
+            if ok:
+                wait = min(seconds_until_reminder(datetime.now(DART_TZ)) + 1, REMINDER_CHECK_MAX_SECONDS)
+            else:
+                wait = RETRY_MINUTES * 60
+            await asyncio.sleep(wait)
 
     async def on_ready(self) -> None:
         log.info("logged in as %s; in %d server(s)", self.user, len(self.guilds))
@@ -82,8 +109,9 @@ class AgendaBot(discord.Client):
         await self.store.delete_guild(guild.id)
 
     async def close(self) -> None:
-        if self._poll_task:
-            self._poll_task.cancel()
+        for task in (self._poll_task, self._remind_task):
+            if task:
+                task.cancel()
         if self._http:
             await self._http.close()
         await self.store.close()
@@ -111,10 +139,12 @@ def sync_summary(result: SyncResult) -> str:
 
 def describe(settings: GuildSettings) -> str:
     role = f"<@&{settings.mention_role_id}>" if settings.mention_role_id else "nobody"
+    comment = "@here" + (f" and <@&{settings.public_comment_role_id}>" if settings.public_comment_role_id else "")
     return (
         f"**Forum:** <#{settings.forum_channel_id}>\n"
         f"**Tag:** {settings.tag_name}\n"
         f"**Pings:** {role} when a new meeting day is posted\n"
+        f"**Public comment reminder:** {comment} at 8 AM on meeting days\n"
         f"**Quorum notices:** {'posted' if settings.include_quorum_notices else 'skipped'}"
     )
 
@@ -127,23 +157,28 @@ def merge_settings(
     remove_role: bool,
     quorum_notices: bool | None,
     tag: str | None,
+    comment_role_id: int | None = None,
+    remove_comment_role: bool = False,
 ) -> GuildSettings:
     """New settings from /agenda setup: options left out keep their current value."""
-    if remove_role:
-        mention = None
-    elif role_id is not None:
-        mention = role_id
-    else:
-        mention = old.mention_role_id if old else None
     return GuildSettings(
         guild_id=guild_id,
         forum_channel_id=channel_id,
-        mention_role_id=mention,
+        mention_role_id=_merge_role(old.mention_role_id if old else None, role_id, remove_role),
+        public_comment_role_id=_merge_role(
+            old.public_comment_role_id if old else None, comment_role_id, remove_comment_role
+        ),
         include_quorum_notices=(
             quorum_notices if quorum_notices is not None else (old.include_quorum_notices if old else False)
         ),
         tag_name=tag or (old.tag_name if old else DEFAULT_TAG),
     )
+
+
+def _merge_role(current: int | None, given: int | None, remove: bool) -> int | None:
+    if remove:
+        return None
+    return given if given is not None else current
 
 
 def agenda_commands(bot: AgendaBot) -> app_commands.Group:
@@ -156,6 +191,8 @@ def agenda_commands(bot: AgendaBot) -> app_commands.Group:
         quorum_notices="Also post 'Notice of Possible Quorum' entries (default: no)",
         tag="Forum tag to put on posts (default: DART)",
         remove_role="Stop pinging a role",
+        public_comment_role="Role to ping, with @here, in the 8 AM public comment reminder on meeting days",
+        remove_public_comment_role="Stop pinging a role in the public comment reminder (@here stays)",
     )
     async def setup(
         interaction: discord.Interaction,
@@ -164,6 +201,8 @@ def agenda_commands(bot: AgendaBot) -> app_commands.Group:
         quorum_notices: bool | None = None,
         tag: app_commands.Range[str, 1, 20] | None = None,
         remove_role: bool = False,
+        public_comment_role: discord.Role | None = None,
+        remove_public_comment_role: bool = False,
     ) -> None:
         guild = interaction.guild
         assert guild is not None and bot.syncer is not None
@@ -177,10 +216,22 @@ def agenda_commands(bot: AgendaBot) -> app_commands.Group:
 
         old = await bot.store.get_settings(guild.id)
         settings = merge_settings(
-            old, guild.id, channel.id, role.id if role else None, remove_role, quorum_notices, tag
+            old,
+            guild.id,
+            channel.id,
+            role.id if role else None,
+            remove_role,
+            quorum_notices,
+            tag,
+            public_comment_role.id if public_comment_role else None,
+            remove_public_comment_role,
         )
         check = check_setup(
-            channel.permissions_for(guild.me), list(channel.available_tags), settings.tag_name, role
+            channel.permissions_for(guild.me),
+            list(channel.available_tags),
+            settings.tag_name,
+            role,
+            public_comment_role,
         )
         if not check.ok:
             await interaction.followup.send("Setup not saved.\n❌ " + "\n❌ ".join(check.problems), ephemeral=True)

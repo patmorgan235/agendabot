@@ -9,9 +9,10 @@ from agendabot.checks import check_setup
 from agendabot.store import GuildSettings
 from agendabot.sync import SyncResult
 
-ENOUGH = discord.Permissions(
+MINIMAL = discord.Permissions(
     view_channel=True, send_messages=True, send_messages_in_threads=True, read_message_history=True
 )
+ENOUGH = discord.Permissions(MINIMAL.value | discord.Permissions(mention_everyone=True).value)
 DART = discord.ForumTag(name="DART")
 
 
@@ -52,10 +53,23 @@ def test_moderated_tag_blocks_without_manage_threads():
 
 def test_role_checks():
     assert not check_setup(ENOUGH, [DART], "DART", role(default=True)).ok  # @everyone
-    c = check_setup(ENOUGH, [DART], "DART", role(mentionable=False))
+    c = check_setup(MINIMAL, [DART], "DART", role(mentionable=False))
     assert c.ok and "isn't mentionable" in c.warnings[0]
-    can_ping_all = discord.Permissions(ENOUGH.value | discord.Permissions(mention_everyone=True).value)
-    assert check_setup(can_ping_all, [DART], "DART", role(mentionable=False)).warnings == []
+    assert check_setup(ENOUGH, [DART], "DART", role(mentionable=False)).warnings == []
+
+
+def test_public_comment_role_gets_the_same_checks():
+    assert not check_setup(ENOUGH, [DART], "DART", None, role(default=True)).ok
+    c = check_setup(MINIMAL, [DART], "DART", None, role(mentionable=False))
+    assert c.ok and "isn't mentionable" in c.warnings[0]
+
+
+def test_here_needs_mention_everyone():
+    c = check_setup(MINIMAL, [DART], "DART", None)
+    assert c.ok and c.warnings == [
+        "The public comment reminder on meeting days says @here, but without "
+        "Mention Everyone in that forum it won't ping anyone."
+    ]
 
 
 # --- merging options ----------------------------------------------------------------------
@@ -82,14 +96,36 @@ def test_remove_role():
     assert merge_settings(old, 1, 100, 7, True, None, None).mention_role_id is None  # remove wins
 
 
+def test_public_comment_role():
+    old = GuildSettings(1, 100, 42, public_comment_role_id=9)
+    assert merge_settings(old, 1, 100, None, False, None, None).public_comment_role_id == 9  # kept
+    assert merge_settings(old, 1, 100, None, False, None, None, 5).public_comment_role_id == 5
+    s = merge_settings(old, 1, 100, None, False, None, None, None, True)
+    assert s.public_comment_role_id is None and s.mention_role_id == 42  # each role is separate
+
+
 # --- replies ------------------------------------------------------------------------------
 
 
 def test_describe():
     assert describe(GuildSettings(1, 100, 42, True, "Transit")) == (
-        "**Forum:** <#100>\n**Tag:** Transit\n**Pings:** <@&42> when a new meeting day is posted\n**Quorum notices:** posted"
+        "**Forum:** <#100>\n**Tag:** Transit\n**Pings:** <@&42> when a new meeting day is posted\n"
+        "**Public comment reminder:** @here at 8 AM on meeting days\n**Quorum notices:** posted"
     )
     assert "**Pings:** nobody" in describe(GuildSettings(1, 100))
+    assert "**Public comment reminder:** @here and <@&9> at 8 AM" in describe(GuildSettings(1, 100, public_comment_role_id=9))
+
+
+def test_seconds_until_reminder():
+    from datetime import datetime
+
+    from agendabot.bot import seconds_until_reminder
+    from agendabot.source import DART_TZ
+
+    assert seconds_until_reminder(datetime(2026, 12, 8, 7, 0, tzinfo=DART_TZ)) == 3600
+    assert seconds_until_reminder(datetime(2026, 12, 8, 8, 0, tzinfo=DART_TZ)) == 24 * 3600
+    # The night clocks fall back (Nov 1, 2026) is 25 hours long.
+    assert seconds_until_reminder(datetime(2026, 10, 31, 8, 0, tzinfo=DART_TZ)) == 25 * 3600
 
 
 def test_sync_summary():

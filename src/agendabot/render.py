@@ -23,6 +23,10 @@ LIVE_STREAM_URL = (
     "https://www.dart.org/about/public-access-information/board-meetings-information/"
     "dart-board-meeting-video"
 )
+PUBLIC_COMMENT_URL = (
+    "https://www.dart.org/about/public-access-information/board-meetings-information/"
+    "addressing-the-dart-board-online-registration"
+)
 DART_HQ = "1401 Pacific"
 EXTRA_LABEL_LIMIT = 60
 
@@ -102,7 +106,20 @@ def render_overview(
         lines.append(f"📍 {md(shared_address)}")
     if any(_at_dart_hq(m, agendas) for m in day.meetings):
         lines.append(f"📺 {link('Watch live', LIVE_STREAM_URL)}")
+    if takes_public_comment(day):
+        lines.append(f"🗣️ {link('Sign up for public comment', PUBLIC_COMMENT_URL)}")
     return _fit("\n".join(lines))
+
+
+def takes_public_comment(day: MeetingDay) -> bool:
+    """Quorum notices are other bodies' meetings; DART's public comment sign-up doesn't apply."""
+    return any(not m.is_quorum_notice for m in day.meetings)
+
+
+def public_comment_reminder(role_id: int | None) -> str:
+    """Posted in the day's thread at 8 AM on the meeting day."""
+    role = f" <@&{role_id}>" if role_id else ""
+    return f"@here{role} Remember to sign up for public comments: {link('register here', PUBLIC_COMMENT_URL)}"
 
 
 def _at_dart_hq(m: Meeting, agendas: Mapping[str, ParsedAgenda | None]) -> bool:

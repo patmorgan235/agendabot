@@ -23,6 +23,7 @@ class GuildSettings:
     mention_role_id: int | None = None
     include_quorum_notices: bool = False
     tag_name: str = DEFAULT_TAG
+    public_comment_role_id: int | None = None  # pinged, with @here, by the meeting-day reminder
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -43,6 +44,10 @@ class DayState:
     message_hashes: list[str] = field(default_factory=list)  # content hash per message, to skip no-op edits
     meeting_keys: list[str] = field(default_factory=list)
     fingerprint: str = ""
+    # When the public comment reminder stops being worth sending: the start of the day's last
+    # meeting that takes public comment (ISO). None if no meeting that day takes public comment.
+    remind_until: str | None = None
+    reminder_sent: bool = False
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))

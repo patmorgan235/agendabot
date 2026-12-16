@@ -24,10 +24,12 @@ uv run agendabot --dry-run             # one full poll, printing what would be p
 2. `cp .env.example .env` and fill in `DISCORD_TOKEN`.
 3. `uv run --env-file .env agendabot`
 4. In each server, an admin runs `/agenda setup channel:#forum`, optionally adding `role:@role` to ping,
-   `quorum_notices:True`, or `tag:<name>`.
+   `public_comment_role:@role` to ping in the meeting-day reminder, `quorum_notices:True`, or `tag:<name>`.
 
 The bot checks dart.org every `POLL_MINUTES` (default 120) and keeps one forum post per meeting day up
-to date in every server that's set up.
+to date in every server that's set up. Each post links to DART's public comment sign-up, and at 8 AM
+(Central) on the meeting day the bot posts "@here remember to sign up for public comments" in the
+day's thread, also pinging the public comment role if one is set.
 - `/agenda latest`: links to the next meeting day's post.
 - `/agenda settings`: shows the server's settings.
 - `/agenda refresh` (Manage Server only): checks dart.org immediately.

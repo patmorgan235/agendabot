@@ -46,6 +46,10 @@ class Publisher(Protocol):
 
     async def edit_message(self, thread_id: int, message_id: int, content: str) -> None: ...
     async def send_message(self, thread_id: int, content: str) -> int: ...
+    async def send_ping(self, thread_id: int, content: str, role_id: int | None) -> int:
+        """Send a message that pings @here and, if given, the role."""
+        ...
+
     async def delete_message(self, thread_id: int, message_id: int) -> None: ...
     async def rename_post(self, thread_id: int, title: str) -> None: ...
     def post_url(self, guild_id: int, thread_id: int) -> str: ...
@@ -75,6 +79,11 @@ class DryRunPublisher:
     async def send_message(self, thread_id, content):
         mid = next(self._ids)
         self._out(f"SEND {thread_id}/{mid} ({len(content)} chars)\n{content}")
+        return mid
+
+    async def send_ping(self, thread_id, content, role_id):
+        mid = next(self._ids)
+        self._out(f"PING {thread_id}/{mid} (@here, role {role_id})\n{content}")
         return mid
 
     async def delete_message(self, thread_id, message_id):
@@ -169,6 +178,15 @@ class DiscordPublisher:
     async def send_message(self, thread_id, content):
         thread = await self._thread(thread_id)
         msg = await thread.send(content, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+        return msg.id
+
+    async def send_ping(self, thread_id, content, role_id):
+        thread = await self._thread(thread_id)
+        # everyone=True allows the @here in the content; there is no @everyone in it.
+        mentions = discord.AllowedMentions(
+            everyone=True, users=False, roles=[discord.Object(role_id)] if role_id else False
+        )
+        msg = await thread.send(content, allowed_mentions=mentions, suppress_embeds=True)
         return msg.id
 
     async def delete_message(self, thread_id, message_id):

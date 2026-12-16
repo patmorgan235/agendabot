@@ -1,12 +1,12 @@
 import itertools
 import json
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
 from agendabot.publisher import ForumUnavailable, MessageGone, PostGone
-from agendabot.source import extract_meeting_rows
+from agendabot.source import DART_TZ, extract_meeting_rows
 from agendabot.store import GuildSettings, MemoryStore
 from agendabot.sync import RETRY, Syncer
 
@@ -26,6 +26,7 @@ class FakeDiscord:
         self.threads: dict[int, dict] = {}  # id -> {"title", "messages": {id: content}, "pinged", "forum", ...}
         self.calls: list[tuple] = []
         self.missing_forums: set[int] = set()
+        self.pings: list[tuple] = []
 
     async def create_post(self, target, title, messages):
         if target.forum_channel_id in self.missing_forums:
@@ -63,6 +64,11 @@ class FakeDiscord:
         mid = next(self._ids)
         self._thread(tid)["messages"][mid] = content
         self.calls.append(("send", mid))
+        return mid
+
+    async def send_ping(self, tid, content, role_id):
+        mid = await self.send_message(tid, content)
+        self.pings.append((tid, content, role_id))
         return mid
 
     async def delete_message(self, tid, mid):
@@ -123,11 +129,14 @@ PDFS = {
 def env():
     source, discord, store = FakeSource(), FakeDiscord(), MemoryStore()
 
-    def make(**settings):
+    def make(now=None, **settings):
         """A Syncer with one server set up (forum 20, pinging role 42) unless overridden."""
         s = {"guild_id": GUILD, "forum_channel_id": 20, "mention_role_id": 42, **settings}
         store._settings[s["guild_id"]] = GuildSettings(**s).to_json()
-        return Syncer(store, discord, source.page, source.pdf, today=lambda: DEC8)
+        clock = {"now": now or datetime(2026, 12, 8, 7, 0, tzinfo=DART_TZ)}
+        syncer = Syncer(store, discord, source.page, source.pdf, today=lambda: DEC8, now=lambda: clock["now"])
+        syncer.clock = clock  # tests move the time with syncer.clock["now"] = ...
+        return syncer
 
     return source, discord, store, make
 
@@ -367,3 +376,76 @@ async def test_no_servers_set_up_does_nothing(env):
     result = await syncer.run()
     assert result.summary() == "0 created, 0 updated, 0 unchanged"
     assert discord.calls == []
+
+
+# --- public comment reminder --------------------------------------------------------------
+
+
+def _at(hour, minute=0, day=8):
+    return datetime(2026, 12, day, hour, minute, tzinfo=DART_TZ)
+
+
+async def test_reminder_at_8am_once(env):
+    source, discord, store, make = env
+    source.use(AUDIT, BOARD)
+    syncer = make(public_comment_role_id=77)
+    await syncer.run()
+    tid = _only_thread(discord)
+    assert (await store.get_day(GUILD, "2026-12-08")).remind_until == "2026-12-08T18:15:00-06:00"
+
+    assert (await syncer.send_reminders()).sent == []  # 7 AM: too early
+    syncer.clock["now"] = _at(8)
+    assert (await syncer.send_reminders()).sent == ["10/2026-12-08"]
+    assert discord.pings == [(tid, discord.shown(tid)[-1], 77)]
+    assert discord.shown(tid)[-1].startswith("@here <@&77> Remember to sign up for public comments")
+
+    syncer.clock["now"] = _at(9)
+    assert (await syncer.send_reminders()).sent == []  # already sent
+    await syncer.run()  # a later sync keeps the sent flag
+    assert (await syncer.send_reminders()).sent == [] and len(discord.pings) == 1
+
+
+async def test_reminder_without_role_pings_only_here(env):
+    source, discord, store, make = env
+    source.use(AUDIT)
+    syncer = make(now=_at(8))
+    await syncer.run()
+    await syncer.send_reminders()
+    assert discord.pings[0][1].startswith("@here Remember") and discord.pings[0][2] is None
+
+
+async def test_reminder_catches_up_after_restart_until_last_meeting_starts(env):
+    source, discord, store, make = env
+    source.use(AUDIT, BOARD)
+    syncer = make(now=_at(18, 14))
+    await syncer.run()
+    assert (await syncer.send_reminders()).sent == ["10/2026-12-08"]
+
+    other = make(guild_id=11, forum_channel_id=21, now=_at(18, 15))
+    await other.run()
+    assert (await other.send_reminders()).sent == []  # board meeting has started
+
+
+async def test_no_reminder_on_other_days_or_quorum_only_days(env):
+    source, discord, store, make = env
+    source.use(TRNI)
+    syncer = make(now=_at(8), include_quorum_notices=True)
+    await syncer.run()
+    assert (await store.get_day(GUILD, "2026-12-08")).remind_until is None
+    assert (await syncer.send_reminders()).sent == []
+
+    source.use(AUDIT)
+    await syncer.run()
+    syncer.clock["now"] = _at(8, day=7)  # the day before
+    assert (await syncer.send_reminders()).sent == []
+
+
+async def test_reminder_waits_when_post_is_gone(env):
+    source, discord, store, make = env
+    source.use(AUDIT)
+    syncer = make(now=_at(8))
+    await syncer.run()
+    del discord.threads[_only_thread(discord)]
+    result = await syncer.send_reminders()
+    assert result.sent == [] and result.errors == []
+    assert not (await store.get_day(GUILD, "2026-12-08")).reminder_sent

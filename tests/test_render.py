@@ -5,9 +5,11 @@ import pytest
 from agendabot.models import AgendaItem, Document, Header, Meeting, MeetingDay, ParsedAgenda, Presentation
 from agendabot.render import (
     MESSAGE_LIMIT,
+    PUBLIC_COMMENT_URL,
     added_notice,
     link,
     md,
+    public_comment_reminder,
     render_day,
     render_meeting,
     render_title,
@@ -172,7 +174,21 @@ def test_day_overview(dec8):
     assert overview[2] == "• **2:00 PM** – Special Committee on Safety and Security"
     assert overview[3] == "• **2:30 PM** – Audit Committee · DART Conference Room C – 1st Floor"
     assert overview[5] == "• **6:15 PM** – Board of Directors · Board Room"
-    assert overview[-1].startswith("📺 [Watch live](")
+    assert overview[-2].startswith("📺 [Watch live](")
+    assert overview[-1] == f"🗣️ [Sign up for public comment]({PUBLIC_COMMENT_URL})"
+
+
+def test_quorum_notice_only_day_has_no_public_comment_link():
+    notice = _meeting("Notice of DART Board Possible Quorum at City of Dallas TRNI Meeting")
+    overview = render_day(MeetingDay(date(2026, 12, 8), [notice]), {}).messages[0]
+    assert PUBLIC_COMMENT_URL not in overview
+
+
+def test_public_comment_reminder():
+    assert public_comment_reminder(None) == (
+        f"@here Remember to sign up for public comments: [register here]({PUBLIC_COMMENT_URL})"
+    )
+    assert public_comment_reminder(7).startswith("@here <@&7> Remember")
 
 
 def test_day_overview_shared_address_shown_once():
