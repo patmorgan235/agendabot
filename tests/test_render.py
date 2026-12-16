@@ -175,7 +175,8 @@ def test_day_overview(dec8):
     assert overview[3] == "• **2:30 PM** – Audit Committee · DART Conference Room C – 1st Floor"
     assert overview[5] == "• **6:15 PM** – Board of Directors · Board Room"
     assert overview[-2].startswith("📺 [Watch live](")
-    assert overview[-1] == f"🗣️ [Sign up for public comment]({PUBLIC_COMMENT_URL})"
+    # 8 AM Central on Dec 8, 2026, as a Discord timestamp shown in each reader's timezone
+    assert overview[-1] == f"🗣️ [Sign up for public comment]({PUBLIC_COMMENT_URL}) · opens <t:1796738400:f>"
 
 
 def test_quorum_notice_only_day_has_no_public_comment_link():

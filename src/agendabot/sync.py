@@ -13,18 +13,18 @@ from datetime import date, datetime, time, timedelta
 from agendabot.agenda_pdf import parse_agenda_pdf
 from agendabot.models import MeetingDay, ParsedAgenda
 from agendabot.publisher import ForumUnavailable, MessageGone, PostGone, Publisher, Target
-from agendabot.render import added_notice, public_comment_reminder, render_day, takes_public_comment
+from agendabot.render import SIGNUP_OPENS, added_notice, public_comment_reminder, render_day, takes_public_comment
 from agendabot.source import DART_TZ, group_by_day, parse_meetings, select_upcoming
 from agendabot.store import DayState, StateStore
 
 log = logging.getLogger(__name__)
 
 # Bump when rendering changes, so existing posts get re-rendered once.
-RENDER_VERSION = "2"
+RENDER_VERSION = "3"
 # Stored instead of a fingerprint when an agenda PDF failed, so the next poll tries again.
 RETRY = "retry"
 PDF_CACHE_SIZE = 64
-REMINDER_TIME = time(8, 0)  # America/Chicago, on the meeting day
+REMINDER_TIME = SIGNUP_OPENS  # the reminder goes out when sign-up opens
 
 
 @dataclass

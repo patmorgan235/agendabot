@@ -11,10 +11,12 @@ import copy
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, time
 from urllib.parse import quote
 
 from agendabot.matching import attach_presentations
 from agendabot.models import AgendaItem, Header, Meeting, MeetingDay, ParsedAgenda
+from agendabot.source import DART_TZ
 
 MESSAGE_LIMIT = 2000
 SAFE_LIMIT = 1900  # headroom for Discord counting characters differently from Python
@@ -27,6 +29,7 @@ PUBLIC_COMMENT_URL = (
     "https://www.dart.org/about/public-access-information/board-meetings-information/"
     "addressing-the-dart-board-online-registration"
 )
+SIGNUP_OPENS = time(8, 0)  # America/Chicago, on the meeting day; DART opens registration then
 DART_HQ = "1401 Pacific"
 EXTRA_LABEL_LIMIT = 60
 
@@ -107,7 +110,9 @@ def render_overview(
     if any(_at_dart_hq(m, agendas) for m in day.meetings):
         lines.append(f"📺 {link('Watch live', LIVE_STREAM_URL)}")
     if takes_public_comment(day):
-        lines.append(f"🗣️ {link('Sign up for public comment', PUBLIC_COMMENT_URL)}")
+        # A Discord timestamp, so each reader sees it in their own timezone.
+        opens = int(datetime.combine(day.meeting_date, SIGNUP_OPENS, DART_TZ).timestamp())
+        lines.append(f"🗣️ {link('Sign up for public comment', PUBLIC_COMMENT_URL)} · opens <t:{opens}:f>")
     return _fit("\n".join(lines))
 
 

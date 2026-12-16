@@ -128,11 +128,12 @@ agendabot/
   • 3:30 PM – Committee-of-the-Whole (Work Session) · Board Room
   • 6:15 PM – Board of Directors · Board Room
   📍 1401 Pacific Ave., Dallas, TX 75202
-  🗣️ Sign up for public comment
+  🗣️ Sign up for public comment · opens December 8, 2026 8:00 AM
   ```
   When every meeting is at the same address, it's shown once; otherwise each line has its own.
   The public comment link (DART's "Addressing the DART Board" online registration) is left out of
-  days that only have quorum notices.
+  days that only have quorum notices. Registration opens at 8 AM Central on the meeting day; that
+  time is a Discord timestamp (`<t:…:f>`), so each reader sees it in their own timezone.
 - **Then one message per meeting**, in time order:
   ```
   ## 2:30 PM · Audit Committee
